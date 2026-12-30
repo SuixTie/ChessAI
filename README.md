@@ -69,7 +69,8 @@ move with the mouse in local or offline games.
   random move delay range, click or drag, promotion piece, move verification, timeouts, auto-stop on
   error.
 - **Liquid Glass UI** — frameless custom windows, frosted glass cards, rounded corners, accent
-  colours, subtle animations, dark and light themes, toasts, custom dialogs and a tray icon.
+  colours, subtle animations, dark and light themes, inline status notifications, custom dialogs and a
+  tray icon. Overlay frames, dialogs and cards are laid out so that they never cover each other.
 - **Extras** — move history, evaluation bar and candidate lines, FEN copy/paste with validation, PGN
   import (full main line), reset to the starting position, one-click side-to-move flip, manual board
   confirmation, interactive board calibration with one-click learning of all 12 pieces from the
@@ -316,7 +317,8 @@ Safety rules in all modes:
 - With **Require confirmation** on (default), a dialog shows the move and board, with
   *Execute*, *Skip* and *Stop* buttons before any click.
 - After clicking, ChessAI captures the board again and compares it with the expected placement. If the
-  expected position does not appear within **Move timeout**, automation stops with an error toast.
+  expected position does not appear within **Move timeout**, automation stops with an error notification
+  in the dock status row.
 - **STOP** (button or F8) cancels the pending move, stops the execution worker and pauses tracking.
 - Changing settings, losing the board region, a new unrecognised board state, or an invalid position
   aborts any planned move.
@@ -387,10 +389,12 @@ python -m pip install -r requirements-dev.txt
 python -m pytest tests -q
 ```
 
-- **104 tests** cover settings validation and presets, chess logic and move validation, engine settings
+- **120 tests** cover settings validation and presets, chess logic and move validation, engine settings
   and UCI option building, automation geometry and mouse plans, vision (grid detection, FEN
   conversion, recognition on synthetic boards rendered with the real SVG pieces), download logic
-  against a local HTTP server, glass-dialog construction/behaviour, and live Stockfish integration.
+  against a local HTTP server, glass-dialog construction/behaviour, UI layout regressions (region
+  selector pill/frame/size chip/confirm bar, calibration status pill, inline notification label), and
+  live Stockfish integration.
 - Engine integration tests and Stockfish-dependent download tests are **skipped automatically** when no
   Stockfish executable can be found. Point `CHESSAI_TEST_STOCKFISH` at a `stockfish.exe` to enable them,
   or place one where the tests look (they also use `find_engine`).
@@ -493,7 +497,7 @@ ChessAI/
 │   ├── frameless.py             # custom frameless window base
 │   ├── icons.py                 # SVG icon/pixmap rendering
 │   ├── styles/theme.py          # Liquid Glass palette tokens + QSS builder
-│   ├── widgets/                 # controls, title bar, analysis panel, toast, history
+│   ├── widgets/                 # controls, title bar, analysis panel, history
 │   └── animations/transitions.py
 ├── resources/
 │   ├── icons/                   # UI SVG icons, app.ico, logo
@@ -504,7 +508,7 @@ ChessAI/
 │   ├── smoke_ui.py              # visual smoke test (screenshots)
 │   ├── smoke_flows.py           # end-to-end UI flow checks
 │   └── build_exe.ps1            # PyInstaller build helper
-├── tests/                       # pytest suite (104 tests)
+├── tests/                       # pytest suite (120 tests)
 ├── docs/screenshots/            # screenshots used in this README
 └── packaging/version_info.txt   # Windows version resource for the exe
 ```

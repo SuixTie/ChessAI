@@ -35,7 +35,6 @@ hiddenimports = [
     "automation.mouse_controller",
     "automation.move_executor",
     "ui.animations.transitions",
-    "ui.widgets.toast",
     "ui.capture_overlay",
     "ui.calibration_dialog",
 ]

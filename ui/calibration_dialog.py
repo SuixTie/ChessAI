@@ -13,6 +13,7 @@ from PySide6.QtGui import (
     QColor,
     QCursor,
     QFont,
+    QFontMetrics,
     QIcon,
     QImage,
     QPainter,
@@ -53,6 +54,11 @@ class CalibrationCanvas(QWidget):
     """Screenshot preview with an editable 8×8 overlay."""
 
     cellClicked = Signal(int, int)
+    # Reserved strip at the top of the canvas for the status pill, so the pill can
+    # never cover the screenshot, the board or its coordinate labels.
+    HEADER_HEIGHT = 44.0
+    STATUS_TOP = 11.0
+    STATUS_HEIGHT = 28.0
 
     def __init__(self, ctx: CalibrationContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -95,7 +101,22 @@ class CalibrationCanvas(QWidget):
 
     def set_status(self, text: str) -> None:
         self._status_text = text
+        self.setToolTip(text)
         self.update()
+
+    def _status_font(self) -> QFont:
+        t = tokens()
+        font = QFont(t.body_font)
+        font.setPixelSize(11)
+        font.setWeight(QFont.Weight.DemiBold)
+        return font
+
+    def _status_chip_rect(self) -> QRectF:
+        fm = QFontMetrics(self._status_font())
+        max_text_w = max(40, self.width() - 28 - 34)
+        shown = fm.elidedText(self._status_text, Qt.TextElideMode.ElideRight, max_text_w)
+        sw = float(min(max_text_w, fm.horizontalAdvance(shown)) + 34)
+        return QRectF(14.0, self.STATUS_TOP, sw, self.STATUS_HEIGHT)
 
     def reset(self) -> None:
         self._grid = [row[:] for row in self._original]
@@ -110,13 +131,14 @@ class CalibrationCanvas(QWidget):
 
     # ---------------------------------------------------------------- geometry
     def _layout(self) -> tuple[QRectF, QRectF, float, float]:
-        margin = 26.0
+        margin = 22.0
+        top = margin + self.HEADER_HEIGHT
         avail_w = max(50.0, self.width() - 2 * margin)
-        avail_h = max(50.0, self.height() - 2 * margin)
+        avail_h = max(50.0, self.height() - top - margin)
         iw, ih = self._image.width(), self._image.height()
         scale = min(avail_w / iw, avail_h / ih)
         tw, th = iw * scale, ih * scale
-        target = QRectF((self.width() - tw) / 2.0, (self.height() - th) / 2.0, tw, th)
+        target = QRectF((self.width() - tw) / 2.0, top + (avail_h - th) / 2.0, tw, th)
         bx, by, bw, bh = self.ctx.board_rect
         board = QRectF(target.x() + bx * scale, target.y() + by * scale, bw * scale, bh * scale)
         return target, board, board.width() / 8.0, board.height() / 8.0
@@ -287,14 +309,12 @@ class CalibrationCanvas(QWidget):
             painter.setBrush(QColor(255, 255, 255, 16))
             painter.drawRect(rect)
 
-        # Top-left status chip
-        sf = QFont(t.body_font)
-        sf.setPixelSize(11)
-        sf.setWeight(QFont.Weight.DemiBold)
+        # Status pill in its reserved header strip (never covers the board image).
+        sf = self._status_font()
         painter.setFont(sf)
         sfm = painter.fontMetrics()
-        sw = sfm.horizontalAdvance(self._status_text) + 34
-        chip = QRectF(14, 14, sw, 28)
+        chip = self._status_chip_rect()
+        shown = sfm.elidedText(self._status_text, Qt.TextElideMode.ElideRight, int(chip.width() - 28))
         painter.setPen(QPen(qc(p.card_border, 140), 1.0))
         painter.setBrush(qc(p.popup_bg, 236))
         painter.drawRoundedRect(chip, 10, 10)
@@ -302,7 +322,7 @@ class CalibrationCanvas(QWidget):
         painter.setBrush(accent)
         painter.drawEllipse(QPointF(chip.left() + 14, chip.center().y()), 3.4, 3.4)
         painter.setPen(qc(p.text))
-        painter.drawText(QRectF(chip.left() + 23, chip.top(), chip.width() - 28, chip.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self._status_text)
+        painter.drawText(QRectF(chip.left() + 23, chip.top(), chip.width() - 28, chip.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, shown)
         painter.end()
 
 

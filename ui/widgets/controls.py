@@ -758,6 +758,13 @@ class ElidedLabel(QLabel):
         super().setText(text or "")
         self.setToolTip(text or "")
 
+    def set_role(self, role: str) -> None:
+        if role == self._role:
+            return
+        self._role = role
+        self.setProperty("role", role)
+        self.update()
+
     def sizeHint(self) -> QSize:  # noqa: N802
         fm = QFontMetrics(self.font())
         return QSize(80, fm.height() + 4)

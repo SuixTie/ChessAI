@@ -61,7 +61,6 @@ from ui.widgets.controls import (
     hline,
 )
 from ui.widgets.titlebar import TitleBar
-from ui.widgets.toast import ToastWidget
 from vision.screen_capture import CaptureError, get_monitor
 
 log = logging.getLogger(__name__)
@@ -116,6 +115,10 @@ class MainWindow(FramelessWindow):
         self._tray_menu: QMenu | None = None
         self._tray_tip_shown = False
         self._first_show_done = False
+        # Transient notifications are shown inline in the dock status row instead
+        # of a floating overlay, so they never cover the glass cards.
+        self._toast_level: str | None = None
+        self._toast_message = ""
 
         self._build_ui()
         self._setup_shortcuts()
@@ -312,9 +315,10 @@ class MainWindow(FramelessWindow):
         self.right_scroll.setWidget(right_container)
         body_lay.addWidget(self.right_scroll)
 
-        # Toast overlay on the window itself
-        self.toast = ToastWidget(self)
-        self.toast.raise_()
+        # Timer that clears a transient dock status message.
+        self._toast_timer = QTimer(self)
+        self._toast_timer.setSingleShot(True)
+        self._toast_timer.timeout.connect(self._expire_toast)
 
     # ------------------------------------------------------------- shortcut setup
     def _setup_shortcuts(self) -> None:
@@ -368,7 +372,7 @@ class MainWindow(FramelessWindow):
             "ok": p.success, "success": p.success,
             "warn": p.warning, "warning": p.warning,
             "error": p.danger, "danger": p.danger,
-            "busy": t.accent, "accent": t.accent,
+            "busy": t.accent, "accent": t.accent, "info": t.accent,
             "idle": p.text_tertiary,
         }.get(level, p.text_tertiary)
 
@@ -406,7 +410,12 @@ class MainWindow(FramelessWindow):
         return cap.message, level
 
     def _refresh_status(self) -> None:
-        text, level = self._combined_status()
+        if self._toast_level is not None:
+            text, level, transient = self._toast_message, self._toast_level, True
+        else:
+            text, level = self._combined_status()
+            transient = False
+        self.status_text.set_role("primary" if transient else "secondary")
         self.status_text.setText(text)
         color = self._status_color(level)
         self.status_dot.setStyleSheet(f"color: {color}; font-size: 14px; font-weight: 700;")
@@ -813,7 +822,25 @@ class MainWindow(FramelessWindow):
         self.history_card.set_history(history)
 
     def _on_toast(self, level: str, message: str) -> None:
-        self.toast.show_message(level, message)
+        if not message:
+            return
+        lvl = (level or "info").lower()
+        if lvl == "warn":
+            lvl = "warning"
+        elif lvl == "danger":
+            lvl = "error"
+        self._toast_level = lvl
+        self._toast_message = message
+        duration = max(2600, min(7000, 1500 + 55 * len(message)))
+        self._toast_timer.start(int(duration))
+        self._refresh_status()
+
+    def _expire_toast(self) -> None:
+        if self._toast_level is None:
+            return
+        self._toast_level = None
+        self._toast_message = ""
+        self._refresh_status()
 
     def _on_settings_changed(self, settings: AppSettings) -> None:
         self.header.set_theme_icon(settings.appearance.theme)
@@ -843,7 +870,6 @@ class MainWindow(FramelessWindow):
         self._refresh_action_button()
         self._refresh_ui_icons()
         self._refresh_status()
-        self.toast.reposition()
 
     # ================================================================== dialogs / settings
     def _open_settings(self, page_key: str = "general") -> None:
@@ -1041,11 +1067,6 @@ class MainWindow(FramelessWindow):
 
     def on_window_state_changed(self) -> None:
         self.header.set_maximized(self.isMaximized())
-
-    def resizeEvent(self, event) -> None:  # noqa: N802
-        super().resizeEvent(event)
-        if hasattr(self, "toast"):
-            self.toast.reposition()
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)

@@ -7,7 +7,7 @@ import platform
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QUrl, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFont, QGuiApplication, QIcon
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -120,7 +120,13 @@ class SettingsWindow(FramelessWindow):
         self._build_pages()
         self._set_page(0, force=True)
 
+        # Transient notifications from the controller appear in the footer strip.
+        self._footer_timer = QTimer(self)
+        self._footer_timer.setSingleShot(True)
+        self._footer_timer.timeout.connect(self._restore_footer_msg)
+
         # Live update from background engine download and engine state.
+        self.controller.state.toast.connect(self._on_state_toast)
         self.controller.state.engineStatusChanged.connect(self._on_engine_status_changed)
         self.controller.state.engineDownloadFinished.connect(self._on_download_finished)
         theme_manager.changed.connect(self._refresh_nav_icons)
@@ -212,8 +218,11 @@ class SettingsWindow(FramelessWindow):
         self.restore_btn.clicked.connect(self._restore_defaults)
         fl.addWidget(self.restore_btn)
         fl.addStretch(1)
-        self.footer_msg = QLabel("Changes apply after pressing Apply")
+        self._footer_base = "Changes apply after pressing Apply"
+        self.footer_msg = QLabel(self._footer_base)
         self.footer_msg.setProperty("role", "secondary")
+        self.footer_msg.setMinimumWidth(0)
+        self.footer_msg.setMaximumWidth(520)
         fl.addWidget(self.footer_msg)
         fl.addSpacing(8)
         self.cancel_btn = QPushButton("Cancel")
@@ -266,7 +275,38 @@ class SettingsWindow(FramelessWindow):
         self._refresh_nav_icons()
 
     def _dirty(self, text: str = "Unsaved changes — press Apply to save") -> None:
-        self.footer_msg.setText(text)
+        self._set_footer(text)
+
+    def _set_footer(self, text: str) -> None:
+        """Update the persistent footer hint (kept under any transient message)."""
+        self._footer_base = text
+        if not getattr(self, "_footer_timer", None) or not self._footer_timer.isActive():
+            self.footer_msg.setText(text)
+            self.footer_msg.setToolTip("")
+
+    def _on_state_toast(self, level: str, message: str) -> None:
+        """Show controller notifications inline in the footer (never over content)."""
+        if not message:
+            return
+        t = tokens()
+        p = t.palette
+        lvl = (level or "info").lower()
+        color = {
+            "success": p.success, "ok": p.success,
+            "warning": p.warning, "warn": p.warning,
+            "error": p.danger, "danger": p.danger,
+        }.get(lvl, t.accent)
+        fm = self.footer_msg.fontMetrics()
+        self.footer_msg.setText(fm.elidedText(message, Qt.TextElideMode.ElideRight, max(120, self.footer_msg.maximumWidth() - 8)))
+        self.footer_msg.setToolTip(message)
+        self.footer_msg.setStyleSheet(f"color: {qc(color)}; font-weight: 600;")
+        duration = max(2600, min(7000, 1500 + 55 * len(message)))
+        self._footer_timer.start(int(duration))
+
+    def _restore_footer_msg(self) -> None:
+        self.footer_msg.setStyleSheet("")
+        self.footer_msg.setText(self._footer_base)
+        self.footer_msg.setToolTip("")
 
     # -------------------------------------------------------------- UI helpers
     def _make_scroll(self, content: QWidget) -> QScrollArea:
@@ -1023,7 +1063,7 @@ class SettingsWindow(FramelessWindow):
         sanitize_settings(self._draft)
         self._build_pages()
         self._set_page(self._current_page, force=True)
-        self.footer_msg.setText("Defaults restored — press Apply to save")
+        self._set_footer("Defaults restored — press Apply to save")
         self.controller.state.emit_toast("Default settings loaded into the form", "info")
 
     def _apply(self) -> None:
