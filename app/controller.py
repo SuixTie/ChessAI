@@ -1414,8 +1414,15 @@ class AppController(QObject):
         learn: bool = True,
         replace_all: bool = False,
         confidence: float = 1.0,
+        learn_cells: set[tuple[int, int]] | None = None,
     ) -> None:
-        """Apply manually corrected pieces and (optionally) train templates."""
+        """Apply manually corrected pieces and (optionally) train templates.
+
+        ``learn_cells`` restricts template learning to selected visual cells
+        (used for manual corrections, where unchanged squares still carry the
+        original recognition and must not be learned with wrong labels).
+        ``None`` learns every labelled square on the board.
+        """
         if orientation not in ("white", "black"):
             raise ValueError("Orientation must be white or black")
         placement = grid_to_placement(labels, orientation)
@@ -1434,9 +1441,12 @@ class AppController(QObject):
 
         learned = 0
         if learn and squares_rgb is not None:
+            allowed = None if learn_cells is None else {(int(r), int(c)) for r, c in learn_cells}
             samples: dict[str, list[object]] = {}
             for r in range(8):
                 for c in range(8):
+                    if allowed is not None and (r, c) not in allowed:
+                        continue
                     label = labels[r][c]
                     if label in (".", "", None):
                         continue

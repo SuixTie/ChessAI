@@ -1,11 +1,16 @@
 """Interactive board calibration dialog.
 
-Lets the user correct recognised pieces on the actual captured screenshot and
-optionally learn templates for the current board theme.  "Auto-learn from the
-starting position" provides one-click calibration for standard piece sets.
+The canvas shows the real captured board (never an icon overlay in place of a
+piece) with compact recognition badges, so misrecognitions on custom piece sets
+are easy to spot and correct.  Templates can be learned in three ways:
+
+* palette corrections — only the squares you change are sampled;
+* *Load FEN* — label any mid-game position at once and sample every piece shown;
+* *Auto-learn from start* — label the standard starting position.
 """
 from __future__ import annotations
 
+import chess
 import cv2
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
@@ -35,12 +40,13 @@ from PySide6.QtWidgets import (
 )
 
 from app.controller import AppController
-from ui.dialogs import GlassDialog, MessageDialog
+from core.move_validator import STARTING_PLACEMENT, validate_full_fen
+from ui.dialogs import FenDialog, GlassDialog, MessageDialog
 from ui.icons import icon_pixmap, piece_pixmap
 from ui.styles.theme import make_transparent, qc, theme_manager, tokens
 from ui.widgets.controls import ElidedLabel, InsetPanel, SegmentedControl, ToggleSwitch, hline
 from vision.board_analyzer import CalibrationContext
-from vision.fen_generator import standard_visual_grid
+from vision.fen_generator import placement_to_grid
 
 PIECE_NAMES = {
     "wK": ("King", "White king"), "wQ": ("Queen", "White queen"), "wR": ("Rook", "White rook"),
@@ -48,6 +54,19 @@ PIECE_NAMES = {
     "bK": ("King", "Black king"), "bQ": ("Queen", "Black queen"), "bR": ("Rook", "Black rook"),
     "bB": ("Bishop", "Black bishop"), "bN": ("Knight", "Black knight"), "bP": ("Pawn", "Black pawn"),
 }
+
+DEFAULT_HINT = (
+    "Palette fixes learn only the squares you change. Load FEN labels a whole game "
+    "position at once; Auto-learn expects the starting layout on screen."
+)
+START_HINT = (
+    "Starting layout is loaded for the current orientation. Press Apply while the board shows "
+    "the initial position — all 12 pieces are sampled from your theme."
+)
+FEN_HINT = (
+    "FEN labels are loaded for the current orientation. Press Apply to sample every piece shown "
+    "on the board from your theme; previous custom templates are replaced."
+)
 
 
 class CalibrationCanvas(QWidget):
@@ -59,13 +78,21 @@ class CalibrationCanvas(QWidget):
     HEADER_HEIGHT = 44.0
     STATUS_TOP = 11.0
     STATUS_HEIGHT = 28.0
+    DOT_RADIUS = 4.0
+    BADGE_PAD_X = 2.5
+    BADGE_PAD_Y = 1.0
+    BADGE_INSET = 4.0
 
     def __init__(self, ctx: CalibrationContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.ctx = ctx
         self._grid = [row[:] for row in ctx.grid.labels]
         self._original = [row[:] for row in ctx.grid.labels]
+        # Baseline for "edited" markers: the recognised grid in manual mode, or
+        # the loaded preset layout after loading a FEN / starting position.
+        self._baseline = [row[:] for row in ctx.grid.labels]
         self._dirty: set[tuple[int, int]] = set()
+        self._preset_placement: str | None = None
         self._orientation = ctx.orientation
         self._brush: str | None = None  # None=inspect, "."=empty, else piece code
         self._hover: tuple[int, int] | None = None
@@ -86,12 +113,25 @@ class CalibrationCanvas(QWidget):
     def orientation(self) -> str:
         return self._orientation
 
+    def edited_cells(self) -> set[tuple[int, int]]:
+        """Visual cells whose current label differs from the current baseline."""
+        return set(self._dirty)
+
+    def preset_placement(self) -> str | None:
+        return self._preset_placement
+
     def _default_status(self) -> str:
         src = {"user": "Calibrated templates", "builtin": "Bundled templates", "heuristic": "Heuristic mode", "none": "No templates"}.get(self.ctx.grid.source, self.ctx.grid.source)
         return f"{src} · {int(round(self.ctx.confidence * 100))}% confidence"
 
     def set_orientation(self, orientation: str) -> None:
         self._orientation = "black" if orientation == "black" else "white"
+        if self._preset_placement is not None:
+            # Re-orient the loaded position for the new visual orientation.
+            self._grid = placement_to_grid(self._preset_placement, self._orientation)
+            self._baseline = [row[:] for row in self._grid]
+            self._dirty.clear()
+            self._uncertain.clear()
         self.update()
 
     def set_brush(self, brush: str | None) -> None:
@@ -111,6 +151,13 @@ class CalibrationCanvas(QWidget):
         font.setWeight(QFont.Weight.DemiBold)
         return font
 
+    def _label_font(self) -> QFont:
+        t = tokens()
+        font = QFont(t.body_font)
+        font.setPixelSize(9)
+        font.setWeight(QFont.Weight.DemiBold)
+        return font
+
     def _status_chip_rect(self) -> QRectF:
         fm = QFontMetrics(self._status_font())
         max_text_w = max(40, self.width() - 28 - 34)
@@ -119,15 +166,64 @@ class CalibrationCanvas(QWidget):
         return QRectF(14.0, self.STATUS_TOP, sw, self.STATUS_HEIGHT)
 
     def reset(self) -> None:
+        """Restore the originally recognised grid and clear any loaded preset."""
+        self._preset_placement = None
         self._grid = [row[:] for row in self._original]
+        self._baseline = [row[:] for row in self._original]
         self._dirty.clear()
+        self._uncertain = set(self.ctx.grid.uncertain)
         self.set_status(self._default_status())
         self.update()
 
-    def set_standard_layout(self) -> None:
-        self._grid = standard_visual_grid(self._orientation)
-        self._dirty = {(r, c) for r in range(8) for c in range(8)}
+    def set_preset_placement(self, placement_fen: str) -> None:
+        """Overlay a known piece placement on the captured board."""
+        clean = placement_fen.strip().split()[0]
+        self._preset_placement = clean
+        self._grid = placement_to_grid(clean, self._orientation)
+        self._baseline = [row[:] for row in self._grid]
+        self._dirty.clear()
+        self._uncertain.clear()
         self.update()
+
+    def set_standard_layout(self) -> None:
+        self.set_preset_placement(STARTING_PLACEMENT)
+
+    def _dot_center(self, board: QRectF, row: int, col: int, cw: float, ch: float) -> QPointF:
+        return QPointF(board.left() + (col + 0.85) * cw, board.top() + (row + 0.15) * ch)
+
+    def label_badge_rect(
+        self,
+        row: int,
+        col: int,
+        board: QRectF,
+        cw: float,
+        ch: float,
+        fm: QFontMetrics | None = None,
+    ) -> QRectF | None:
+        """Rect of the compact label badge, or ``None`` when the cell is too small.
+
+        The badge never overlaps the uncertainty dot in the top-right corner and
+        always stays inside its square.
+        """
+        if not (0 <= row < 8 and 0 <= col < 8):
+            return None
+        label = self._grid[row][col]
+        if label in (".", "", None):
+            return None
+        if fm is None:
+            fm = QFontMetrics(self._label_font())
+        bw = float(fm.horizontalAdvance(label)) + 2.0 * self.BADGE_PAD_X
+        bh = float(fm.height()) + 2.0 * self.BADGE_PAD_Y
+        x = board.left() + col * cw + self.BADGE_INSET
+        y = board.top() + row * ch + self.BADGE_INSET
+        if x + bw > board.left() + (col + 1) * cw - 2.0:
+            return None
+        if y + bh > board.top() + (row + 1) * ch - 2.0:
+            return None
+        dot = self._dot_center(board, row, col, cw, ch)
+        if x + bw > dot.x() - self.DOT_RADIUS - 1.5:
+            return None
+        return QRectF(x, y, bw, bh)
 
     # ---------------------------------------------------------------- geometry
     def _layout(self) -> tuple[QRectF, QRectF, float, float]:
@@ -174,7 +270,7 @@ class CalibrationCanvas(QWidget):
                 new_label = "." if self._brush == "." else self._brush
                 if self._grid[row][col] != new_label:
                     self._grid[row][col] = new_label
-                    if new_label == self._original[row][col]:
+                    if new_label == self._baseline[row][col]:
                         self._dirty.discard((row, col))
                     else:
                         self._dirty.add((row, col))
@@ -222,9 +318,11 @@ class CalibrationCanvas(QWidget):
             letter = chr(ord("a") + col) if self._orientation == "white" else chr(ord("h") - col)
             cx = board.left() + (col + 0.5) * cw
             tw = fm.horizontalAdvance(letter)
-            y = board.top() - 8
-            if y - fm.ascent() < target.top() + 2:
-                y = board.top() + fm.ascent() + 4
+            y = board.top() - 6
+            # Keep file letters in the matte margin between the status strip and
+            # the image, never on top of the top-rank pieces or their badges.
+            if y - fm.ascent() < self.HEADER_HEIGHT + 5.0:
+                y = self.HEADER_HEIGHT + 5.0 + fm.ascent()
             painter.drawText(QPointF(cx - tw / 2.0, y), letter)
         for row in range(8):
             number = str(8 - row) if self._orientation == "white" else str(row + 1)
@@ -238,20 +336,6 @@ class CalibrationCanvas(QWidget):
                 painter.setPen(qc(p.text_secondary))
             painter.drawText(QPointF(x, cy + fm.ascent() * 0.35), number)
         painter.setPen(qc(p.text_secondary))
-
-        # Pieces (drawn from the edited grid so corrections are instant)
-        dpr = max(1.0, float(self.devicePixelRatioF()))
-        pixel = max(16, int(round(min(cw, ch) * 0.86 * dpr)))
-        for r in range(8):
-            for c in range(8):
-                label = self._grid[r][c]
-                if label in (".", "", None):
-                    continue
-                pm = piece_pixmap(label, pixel, True)
-                pad_x = cw * 0.07
-                pad_y = ch * 0.05
-                rect = QRectF(board.left() + c * cw + pad_x, board.top() + r * ch + pad_y, cw - 2 * pad_x, ch - 2 * pad_y)
-                painter.drawPixmap(rect, pm, QRectF(pm.rect()))
 
         # Grid overlay
         accent = qc(t.accent)
@@ -269,21 +353,50 @@ class CalibrationCanvas(QWidget):
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRect(board)
 
-        # Dirty + uncertain markers
+        # Edited-square outlines (manual corrections or edits on top of a preset)
         for r, c in self._dirty:
-            rect = QRectF(board.left() + c * cw + 3, board.top() + r * ch + 3, cw - 6, ch - 6)
-            painter.setPen(QPen(accent, 2.0))
-            painter.setBrush(QColor(accent.red(), accent.green(), accent.blue(), 28))
+            rect = QRectF(board.left() + c * cw + 2.0, board.top() + r * ch + 2.0, cw - 4.0, ch - 4.0)
+            painter.setPen(QPen(accent, 1.8))
+            painter.setBrush(QColor(accent.red(), accent.green(), accent.blue(), 20))
             painter.drawRoundedRect(rect, 5, 5)
+
+        # The real captured squares stay visible: guessed piece icons are never
+        # painted over them (they would hide what custom pieces actually look
+        # like).  Only a compact label badge is drawn in the top-left corner.
+        badge_font = self._label_font()
+        badge_fm = QFontMetrics(badge_font)
+        painter.setFont(badge_font)
+        dirty_text = qc(t.accent_fg)
+        for r in range(8):
+            for c in range(8):
+                label = self._grid[r][c]
+                badge = self.label_badge_rect(r, c, board, cw, ch, badge_fm)
+                if badge is None:
+                    continue
+                if (r, c) in self._dirty:
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.setBrush(qc(t.accent))
+                    text_color = dirty_text
+                else:
+                    painter.setPen(QPen(QColor(255, 255, 255, 70), 1.0))
+                    painter.setBrush(QColor(8, 12, 20, 200))
+                    text_color = QColor("#FFFFFF")
+                painter.drawRoundedRect(badge, 4.0, 4.0)
+                painter.setPen(text_color)
+                painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, label)
+
+        # Uncertain squares get a warning dot in the top-right corner.
         for r, c in self._uncertain:
             if (r, c) in self._dirty:
                 continue
-            center = QPointF(board.left() + (c + 0.84) * cw, board.top() + (r + 0.16) * ch)
+            center = self._dot_center(board, r, c, cw, ch)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(qc(p.warning))
-            painter.drawEllipse(center, 4.2, 4.2)
+            painter.drawEllipse(center, self.DOT_RADIUS, self.DOT_RADIUS)
 
         # Hover feedback + brush ghost
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        pixel = max(16, int(round(min(cw, ch) * 0.86 * dpr)))
         if self._hover is not None and self._brush is not None:
             r, c = self._hover
             rect = QRectF(board.left() + c * cw, board.top() + r * ch, cw, ch)
@@ -334,15 +447,17 @@ class CalibrationDialog(GlassDialog):
         self.controller = controller
         self.ctx = ctx
         self._orientation = ctx.orientation if ctx.orientation in ("white", "black") else "white"
-        self._auto_start = False
+        # None = manual editing, "start" = starting layout loaded,
+        # "fen" = arbitrary position loaded from a FEN.
+        self._preset_kind: str | None = None
         self._tool_buttons: dict[str, QToolButton] = {}
         self.setFixedSize(1160, 720)
         self._build_ui()
 
     def _build_ui(self) -> None:
         desc = QLabel(
-            "Check the recognised pieces against the live board. Pick a piece (or Empty) and click any wrong square, "
-            "or load the starting layout to calibrate all pieces at once."
+            "Compare each label with the real piece on the board. Pick a piece (or Empty) and click any wrong "
+            "square, or label the whole board at once with Load FEN or Auto-learn."
         )
         desc.setProperty("role", "secondary")
         desc.setWordWrap(True)
@@ -454,14 +569,23 @@ class CalibrationDialog(GlassDialog):
         btn_row.addWidget(self.reset_btn)
         sl.addLayout(btn_row)
 
+        self.fen_btn = QPushButton("Load FEN for this board…")
+        self.fen_btn.setProperty("variant", "secondary")
+        self.fen_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.fen_btn.setIcon(QIcon(icon_pixmap("upload", tokens().palette.text, 15)))
+        self.fen_btn.setIconSize(QSize(15, 15))
+        self.fen_btn.setToolTip(
+            "Load the position shown on the captured board from a FEN. Every piece on the board is labelled "
+            "correctly, so Apply learns your custom piece set from any mid-game position."
+        )
+        self.fen_btn.clicked.connect(self._load_fen)
+        sl.addWidget(self.fen_btn)
+
         note_wrap = InsetPanel()
         nl = QVBoxLayout(note_wrap)
         nl.setContentsMargins(11, 8, 11, 9)
         nl.setSpacing(3)
-        self.hint_label = QLabel(
-            "Auto-learn expects the starting position on screen. For mid-game positions use the palette; "
-            "only corrected squares are added as templates."
-        )
+        self.hint_label = QLabel(DEFAULT_HINT)
         self.hint_label.setProperty("role", "tertiary")
         self.hint_label.setWordWrap(True)
         nl.addWidget(self.hint_label)
@@ -538,60 +662,118 @@ class CalibrationDialog(GlassDialog):
         self.canvas.set_brush(key)
         self.tool_label.setText(PIECE_NAMES[key][1])
 
+    def _preset_status(self) -> str | None:
+        if self._preset_kind == "start":
+            return "Starting layout loaded — press Apply to learn all 12 pieces"
+        if self._preset_kind == "fen":
+            return "FEN position loaded — press Apply to learn every piece shown"
+        return None
+
+    def _refresh_canvas_status(self) -> None:
+        edited = len(self.canvas.edited_cells())
+        if edited:
+            suffix = "" if edited == 1 else "s"
+            self.canvas.set_status(f"{edited} square{suffix} edited — press Apply to confirm")
+            return
+        self.canvas.set_status(self._preset_status() or self.canvas._default_status())
+
     def _on_cell_edited(self, row: int, col: int) -> None:
-        # Editing after auto-learn still counts as a custom correction.
         self.error_label.setVisible(False)
+        self._refresh_canvas_status()
 
     def _set_orientation(self, value: str) -> None:
         self._orientation = value
         self.canvas.set_orientation(value)
-        if self._auto_start:
-            self.canvas.set_standard_layout()
-            self.canvas.set_status("Starting layout loaded — press Apply to learn")
-        else:
-            self.canvas.set_status(self.canvas._default_status())
+        self._refresh_canvas_status()
 
     def _auto_learn_start(self) -> None:
-        self._auto_start = True
+        self._preset_kind = "start"
         self.canvas.set_orientation(self._orientation)
         self.canvas.set_standard_layout()
         self._select_tool("inspect")
         self._tool_buttons["inspect"].setChecked(True)
-        self.canvas.set_status("Starting layout loaded — press Apply to learn all 12 pieces")
-        self.hint_label.setText(
-            "Starting layout is loaded for your current orientation. Press Apply while the board still shows the "
-            "initial position — all 12 pieces will be sampled from your board theme."
-        )
+        self.error_label.setVisible(False)
+        self._refresh_canvas_status()
+        self.hint_label.setText(START_HINT)
+
+    def _show_fen_error(self, exc: Exception) -> None:
+        msg = str(exc)
+        if not msg.lower().startswith("invalid fen"):
+            msg = f"Invalid FEN: {msg}"
+        self.error_label.setText(msg)
+        self.error_label.setVisible(True)
+
+    def _current_fen_prefill(self) -> str:
+        try:
+            fen = self.controller.state.board.fen
+            if fen:
+                return fen
+        except Exception:
+            pass
+        try:
+            return self.controller.chess.fen
+        except Exception:
+            return chess.STARTING_FEN
+
+    def _load_fen(self) -> None:
+        dlg = FenDialog(self, self._current_fen_prefill())
+        try:
+            if dlg.exec() != 1 or not dlg.fen_value:
+                return
+            fen = dlg.fen_value
+        finally:
+            dlg.deleteLater()
+        self._apply_loaded_fen(fen)
+
+    def _apply_loaded_fen(self, fen: str) -> bool:
+        """Overlay labels from a complete FEN on the captured board."""
+        try:
+            board = validate_full_fen(fen)
+        except ValueError as exc:
+            self._show_fen_error(exc)
+            return False
+        try:
+            self.canvas.set_preset_placement(board.board_fen())
+        except ValueError as exc:
+            self._show_fen_error(exc)
+            return False
+        self.error_label.setVisible(False)
+        self._preset_kind = "fen"
+        self._select_tool("inspect")
+        self._tool_buttons["inspect"].setChecked(True)
+        self._refresh_canvas_status()
+        self.hint_label.setText(FEN_HINT)
+        return True
 
     def _reset_edits(self) -> None:
-        self._auto_start = False
+        self._preset_kind = None
         self.canvas.reset()
         self._select_tool("inspect")
         self._tool_buttons["inspect"].setChecked(True)
-        self.hint_label.setText(
-            "Auto-learn expects the starting position on screen. For mid-game positions use the palette; "
-            "only corrected squares are added as templates."
-        )
+        self.hint_label.setText(DEFAULT_HINT)
         self.error_label.setVisible(False)
+        self._refresh_canvas_status()
 
     def _clear_custom(self) -> None:
         self.controller.reset_calibration()
         self._refresh_template_info()
         self._select_tool("inspect")
         self._tool_buttons["inspect"].setChecked(True)
-        self.canvas.set_status(self.canvas._default_status())
+        self._refresh_canvas_status()
 
     def _apply(self) -> None:
         labels = self.canvas.labels()
         learn = self.learn_switch.isChecked()
+        preset = self._preset_kind is not None
         try:
             self.controller.apply_calibration(
                 labels,
                 self._orientation,
                 squares_rgb=self.ctx.squares_rgb,
                 learn=learn,
-                replace_all=bool(learn and self._auto_start),
-                confidence=self.ctx.confidence,
+                replace_all=bool(learn and preset),
+                confidence=1.0 if preset else self.ctx.confidence,
+                learn_cells=None if preset else self.canvas.edited_cells(),
             )
         except ValueError as exc:
             self.error_label.setText(f"Cannot apply: {exc}")

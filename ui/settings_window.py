@@ -928,7 +928,7 @@ class SettingsWindow(FramelessWindow):
         self._row(sec2, "Stable frames", "Number of consecutive identical scans required before a new position is accepted. Higher values reject transient animation frames.", self._stepper(1, 6, 1, 0, "", r.stable_frames, lambda v: setattr(r, "stable_frames", int(v))))
         self._row(sec2, "Grid detection sensitivity", "Lower values fall back to the selected ROI as the board more readily; higher values require stronger grid lines.", self._stepper(0.0, 1.0, 0.05, 2, "", r.detection_sensitivity, lambda v: setattr(r, "detection_sensitivity", float(v))))
 
-        _, sec3 = self._section(lay, "Piece calibration", "The bundled Cburnett-style templates work well on matching themes. For other board themes capture templates directly from your screen: use Auto-learn from the starting position, or correct individual squares with the palette.")
+        _, sec3 = self._section(lay, "Piece calibration", "The bundled Cburnett-style templates work well on matching themes. For custom piece sets capture templates directly from your screen: label a mid-game board with Load FEN, use Auto-learn from the starting position, or correct individual squares with the palette.")
         cal_box = QVBoxLayout()
         cal_box.setSpacing(5)
         self._calibration_summary = ElidedLabel("", "secondary")
@@ -939,7 +939,7 @@ class SettingsWindow(FramelessWindow):
         cal_btns.addStretch(1)
         cal_btns.addWidget(self._mini_button("Open Calibration…", "target", "soft", self._open_calibration))
         cal_box.addLayout(cal_btns)
-        self._row(sec3, "Calibrate pieces", "Opens the captured board region so you can fix wrong pieces and optionally learn templates. A region must be saved on the Screen Capture page.", cal_box)
+        self._row(sec3, "Calibrate pieces", "Opens the captured board region so you can fix wrong pieces and learn templates from a loaded FEN or the starting layout. A region must be saved on the Screen Capture page.", cal_box)
 
     def _refresh_calibration_summary(self) -> None:
         if self._calibration_summary is None:

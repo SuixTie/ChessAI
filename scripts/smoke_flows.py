@@ -8,7 +8,9 @@ Covered flows: engine start → Settings preset switch + Apply (persisted, engin
 reconfigured) → Restore Defaults + Apply → FEN dialog (inline validation, valid
 load) → PGN open (valid + invalid file) → region selector overlay (drag/confirm,
 Esc cancel) → graceful scan failure on a non-board region → calibration dialog
-(auto-learn + apply templates + reset) → tray icon → emergency stop.
+(auto-learn + apply templates + reset) → calibration from a loaded FEN on a
+custom fantasy piece set (templates learned from a mid-game board) → tray icon
+→ emergency stop.
 
 Exit code 0 means every check passed.  Screenshots are written to
 %TEMP%/chessai_flow_shots.
@@ -454,6 +456,107 @@ def flow_calibration():
     check("calibration_reset_clears_custom", (not summ2["has_user"]) and summ2["samples"] == 0 and not files2, f"user={summ2['has_user']} files={[f.name for f in files2]}")
 
 
+FANTASY_FEN = "rnbqkbnr/1p2pppp/p1p5/3p4/4P3/2N2N2/PPPP1PPP/R1BQKB1R b KQkq - 0 3"
+FANTASY_GRID = [
+    ["bR", "bN", "bB", "bQ", "bK", "bB", "bN", "bR"],
+    [".", "bP", ".", ".", "bP", "bP", "bP", "bP"],
+    ["bP", ".", "bP", ".", ".", ".", ".", "."],
+    [".", ".", ".", "bP", ".", ".", ".", "."],
+    [".", ".", ".", ".", "wP", ".", ".", "."],
+    [".", ".", "wN", ".", ".", "wN", ".", "."],
+    ["wP", "wP", "wP", "wP", ".", "wP", "wP", "wP"],
+    ["wR", ".", "wB", "wQ", "wK", "wB", ".", "wR"],
+]
+
+
+def flow_calibration_fen():
+    """Custom fantasy set: label a mid-game board through the real Load FEN flow."""
+    import cv2
+    import numpy as np
+
+    from ui.styles.theme import apply_theme
+
+    apply_theme("dark", "blue")
+    data = np.fromfile(str(ROOT / "tests" / "fixtures" / "fantasy_board.jpg"), dtype=np.uint8)
+    frame_bgr = cv2.imdecode(data, cv2.IMREAD_COLOR)
+    h, w = frame_bgr.shape[:2]
+    opts = AnalyzeOptions()
+    ctx = BoardAnalyzer(ctrl.store).calibration_context(frame_bgr, opts, 0, (0, 0, w, h), (0, 0, w, h))
+    dlg = CalibrationDialog(win, ctrl, ctx)
+    info: dict = {}
+
+    def submit_fen():
+        try:
+            fd = dlg.findChild(FenDialog)
+            if fd is None or not fd.isVisible():
+                info["error"] = "FEN dialog not visible"
+                dlg.reject()
+                return
+            info["prefill"] = bool(fd.editor.toPlainText())
+            fd.editor.setPlainText(FANTASY_FEN)
+            btn = dialog_button(fd, "Load Position")
+            if btn is None:
+                info["error"] = "Load Position button missing"
+                fd.reject()
+                dlg.reject()
+                return
+            btn.click()
+        except Exception:
+            info["error"] = traceback.format_exc()
+            dlg.reject()
+            return
+        QTimer.singleShot(450, confirm_apply)
+
+    def confirm_apply():
+        try:
+            info["labels_ok"] = dlg.canvas.labels() == FANTASY_GRID
+            info["preset_kind"] = dlg._preset_kind
+            info["status"] = dlg.canvas._status_text
+            info["badges"] = sum(
+                1
+                for r in range(8)
+                for c in range(8)
+                if dlg.canvas.label_badge_rect(r, c, *dlg.canvas._layout()[1:], None) is not None
+            )
+            shot(dlg, "flow_calibration_fen.png")
+            dlg.apply_btn.click()
+        except Exception:
+            info["error"] = traceback.format_exc()
+            dlg.reject()
+
+    QTimer.singleShot(450, lambda: dlg.fen_btn.click())
+    QTimer.singleShot(800, submit_fen)  # click() blocks inside _load_fen; schedule before it
+    rc = dlg.exec()
+    yield from wait(0.4)
+    summ = ctrl.calibration_summary()
+    check(
+        "calibration_fen_dialog_labels_board",
+        info.get("labels_ok") is True and info.get("preset_kind") == "fen" and info.get("badges") == 32,
+        f"labels={info.get('labels_ok')} kind={info.get('preset_kind')} badges={info.get('badges')} error={info.get('error', '')}",
+    )
+    check(
+        "calibration_fen_applied_with_full_confidence",
+        rc == 1
+        and summ["has_user"]
+        and len(summ["classes"]) == 12
+        and summ["samples"] >= 24
+        and ctrl.state.board.placement_fen == FANTASY_FEN.split()[0]
+        and ctrl.state.board.confidence == 1.0
+        and ctrl.state.board.recognition_source == "user",
+        f"rc={rc} classes={len(summ['classes'])} samples={summ['samples']} conf={ctrl.state.board.confidence} src={ctrl.state.board.recognition_source}",
+    )
+    yield from wait(0.4)
+    rescan, _det = BoardAnalyzer(ctrl.store).analyze(frame_bgr, opts, cached_rect=ctx.board_rect)
+    acc = sum(
+        rescan.visual_grid[r][c] == FANTASY_GRID[r][c] for r in range(8) for c in range(8)
+    ) if rescan is not None and not rescan.error else -1
+    check(
+        "calibration_fen_rescan_recognises_full_board",
+        acc == 64 and rescan.source == "user" and rescan.uncertain_cells == [],
+        f"acc={acc}/64 conf={round(getattr(rescan, 'confidence', 0.0), 3)} unc={len(getattr(rescan, 'uncertain_cells', []))}",
+    )
+
+
 def flow_theme_tray_stop():
     ctrl.toggle_theme()
     yield from wait(0.35)
@@ -487,6 +590,7 @@ FLOWS = [
     flow_region_selector,
     flow_scan_nonboard,
     flow_calibration,
+    flow_calibration_fen,
     flow_theme_tray_stop,
 ]
 

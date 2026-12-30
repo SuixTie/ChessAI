@@ -215,14 +215,15 @@ The recognition pipeline (runs in the capture worker thread, never on the GUI th
    with a frame, coordinates or window border around it. If auto-detection fails or is disabled, the
    whole region is treated as the board.
 3. **Square features** — each of the 64 squares is resized to 64×64, the background colour is estimated
-   from its corners, a soft foreground mask is computed from the HSV/Lab colour distance, and the
-   inner 48×48 mask plus its edge map form a normalised shape descriptor. Piece colour (white/black)
-   is taken from the light channel of the mask "core", so one template set works on light and dark
-   squares of any colour.
+   from its corners, and a colour-distance foreground mask separates the piece from its square.
+   Occupancy is decided from a *strong* mask (colour distance above 22, opened with a 3×3 kernel) so
+   creased or textured empty squares are not mistaken for pieces; the inner 48×48 mask plus its edge
+   map form a normalised shape descriptor. Piece colour (white/black) is taken from the light channel
+   of the mask "core", so one template set works on light and dark squares of any colour.
 4. **Classification** — the shape is matched (cosine similarity + colour consistency) against templates:
    bundled Cburnett pieces (including variants degraded to 36 px and 44 px squares so compact boards
    remain recognisable) merged with your own calibrated templates (user templates override bundled ones
-   per piece class). If the square looks empty by foreground mass it is classified as empty.
+   per piece class). Squares whose strong foreground mask is too small are classified as empty.
 5. **Legality and orientation** — piece limits and placement rules are validated with `python-chess`;
    orientation is auto-detected from pawn structure and king positions when set to *Auto*.
 6. **Confidence** — per-square softmax probabilities, uncertainty flags (near ties, flat probabilities,
@@ -232,36 +233,76 @@ The recognition pipeline (runs in the capture worker thread, never on the GUI th
 ### When to calibrate
 
 The bundled templates match the standard Cburnett/Lichess-style pieces closely. Other piece sets,
-heavy anti-aliasing, odd colour themes, tiny boards or stylised pieces may need calibration — which
-takes about 20 seconds:
+stylised fantasy art, heavy anti-aliasing, odd colour themes or tiny boards will be recognised poorly
+by the bundled templates — the board is flagged for review with a low confidence instead of being
+trusted. Calibration teaches ChessAI what your pieces look like directly from the captured screen; a
+complete custom set takes about 20 seconds.
 
 ![Calibration dialog](docs/screenshots/calibration.png)
 
-**Learning all pieces from the starting position (recommended)**
+The calibration canvas always shows the real captured board — recognised pieces are never replaced by
+guessed icon overlays. Instead each recognised piece gets a compact text badge (for example `wQ`) in
+the top-left corner of its square and uncertain squares get an orange dot in the top-right corner, so
+you compare labels with the actual artwork. Squares you edit are outlined in the accent colour.
 
-1. Show a board with the **standard starting position** on screen (e.g. start a new game against a
-   local engine or open a local analysis board).
+![Calibration with a custom piece set loaded from a FEN](docs/screenshots/calibration-custom.png)
+
+**Learning a custom set from a mid-game board (Load FEN — recommended for non-standard pieces)**
+
+1. Show on screen the position whose pieces you want to teach. Any legal position works — it does not
+   have to be the starting layout.
 2. Select the region around the board if you have not already.
 3. Open **Settings → Board Recognition → Open Calibration:** (or the **Calibrate** button in the review
    banner).
-4. Check that the captured screenshot in the dialog shows your board and pick the right orientation
+4. Check that the captured screenshot shows your board and pick the right orientation
    (*White bottom* / *Black bottom*).
-5. Click **Auto-learn from start**, then **Apply Calibration**. All 12 piece types are sampled from
+5. Click **Load FEN for this board…**, paste the full FEN of the displayed position and confirm with
+   **Load Position**. The dialog validates the FEN, then overlays its piece placement as badges on the
+   board. FENs from a score sheet, a PGN viewer or any local analysis board work; only the piece
+   placement is used, and switching orientation rotates the loaded labels with the board.
+6. Compare the badges with the real pieces. If any square is labelled wrongly, pick the right piece in
+   the palette and click that square (the corrected badge is outlined and sampled too). **Reset edits**
+   restores the originally recognised grid and drops the loaded FEN.
+7. Click **Apply Calibration**. Every labelled piece is sampled (up to 4 samples per piece type),
+   previous custom templates are replaced, the position is loaded with full confidence and analysis
+   starts. From then on the board is recognised with your own templates (confidence around 80 % on the
+   reference fantasy set, with no uncertain squares).
+
+For example, the position in the screenshot above is
+`rnbqkbnr/1p2pppp/p1p5/3p4/4P3/2N2N2/PPPP1PPP/R1BQKB1R b KQkq - 0 3`; teaching the 32 pieces on it
+samples all 12 piece types and makes ChessAI recognise the whole board exactly.
+
+**Learning all pieces from the starting position (Auto-learn from start)**
+
+1. Show a board with the **standard starting position** on screen (e.g. start a new game against a
+   local engine or open a local analysis board).
+2. Open calibration as above and choose the orientation.
+3. Click **Auto-learn from start**, then **Apply Calibration**. All 12 piece types are sampled from
    your theme, the starting position is loaded as the current board and analysis starts.
 
-**Correcting a mid-game position**
+**Correcting a single position with the palette**
 
 1. Open calibration while the board shows the position you want to fix.
-2. Pick a piece in the palette (or **Empty**) and click the wrong squares — the label cycles through
-   the palette selection. **Reset edits** restores the recognised labels.
-3. Keep *Learn templates from this board* switched on so the corrected squares are added as templates
-   for your theme (only corrected squares are learned).
+2. Pick a piece in the palette (or **Empty**) and click the wrong squares — the clicked square takes the
+   palette piece and the status pill keeps count of your edits. **Reset edits** restores the originally
+   recognised grid (and drops any loaded FEN or starting layout).
+3. Keep *Learn templates from this board* switched on so **only the squares you changed** are added as
+   template samples; unchanged squares keep their original recognition and are never learned with a
+   wrong label. Uncheck it to apply the position without touching templates.
 4. Press **Apply Calibration**. The corrected position is validated as a legal placement, loaded and
    confirmed.
 
-**Clear custom templates** removes your calibration file and returns to the bundled templates.
-Calibration files live in `%LOCALAPPDATA%\ChessAI\calibration\user_templates.npz` and are stored per
-piece class (up to 8 samples per class); re-calibrate when you change the board theme or piece set.
+**Notes**
+
+- *Learn templates from this board* controls sampling: in plain palette mode only edited squares are
+  sampled; with a loaded FEN or the starting layout every labelled piece on the board is sampled.
+- **Clear custom templates** removes your calibration file and returns to the bundled templates.
+- Custom samples are stored per piece class in `%LOCALAPPDATA%\ChessAI\calibration\user_templates.npz`
+  (up to 8 samples per class; one Apply adds at most 4 per class and skips near-identical duplicates).
+  User samples override bundled templates class by class, so a partial calibration still uses bundled
+  shapes for classes you have not taught yet. Re-calibrate when you change the board theme or piece set.
+- The status pill shows the active template source and the recognition confidence of the captured
+  board (for example `Bundled templates · 32% confidence`), or the loaded preset / edit count.
 
 Useful **Settings → Board Recognition** controls:
 
@@ -389,12 +430,15 @@ python -m pip install -r requirements-dev.txt
 python -m pytest tests -q
 ```
 
-- **120 tests** cover settings validation and presets, chess logic and move validation, engine settings
+- **132 tests** cover settings validation and presets, chess logic and move validation, engine settings
   and UCI option building, automation geometry and mouse plans, vision (grid detection, FEN
-  conversion, recognition on synthetic boards rendered with the real SVG pieces), download logic
-  against a local HTTP server, glass-dialog construction/behaviour, UI layout regressions (region
-  selector pill/frame/size chip/confirm bar, calibration status pill, inline notification label), and
-  live Stockfish integration.
+  conversion, recognition on synthetic boards rendered with the real SVG pieces), custom-piece
+  regressions on a real captured fantasy board (`tests/fixtures/fantasy_board.jpg`: exact occupancy on
+  textured squares, learning templates from a known mid-game position), calibration workflow (canvas
+  badges/dots geometry, preset rotation, Load FEN, Apply sampling rules), download logic against a
+  local HTTP server, glass-dialog construction/behaviour, UI layout regressions (region selector
+  pill/frame/size chip/confirm bar, calibration status pill, inline notification label), and live
+  Stockfish integration.
 - Engine integration tests and Stockfish-dependent download tests are **skipped automatically** when no
   Stockfish executable can be found. Point `CHESSAI_TEST_STOCKFISH` at a `stockfish.exe` to enable them,
   or place one where the tests look (they also use `find_engine`).
@@ -405,8 +449,9 @@ python -m pytest tests -q
 python scripts\smoke_ui.py
 $env:SMOKE_LIGHT = "1"; python scripts\smoke_ui.py
 
-# 34 end-to-end UI flow checks: settings Apply / Restore Defaults, FEN, PGN, region
-# selector, graceful scan failure, calibration, tray, emergency stop, themes
+# 37 end-to-end UI flow checks: settings Apply / Restore Defaults, FEN, PGN, region
+# selector, graceful scan failure, calibration (auto-learn + Load FEN on a custom
+# fantasy set), tray, emergency stop, themes
 python scripts\smoke_flows.py
 ```
 
@@ -508,7 +553,7 @@ ChessAI/
 │   ├── smoke_ui.py              # visual smoke test (screenshots)
 │   ├── smoke_flows.py           # end-to-end UI flow checks
 │   └── build_exe.ps1            # PyInstaller build helper
-├── tests/                       # pytest suite (120 tests)
+├── tests/                       # pytest suite (132 tests, fixtures/fantasy_board.jpg)
 ├── docs/screenshots/            # screenshots used in this README
 └── packaging/version_info.txt   # Windows version resource for the exe
 ```
@@ -520,7 +565,7 @@ ChessAI/
 | "Stockfish is not installed" / engine pill is grey | Settings → Engine → **Download Stockfish**, or **Browse…** to an existing `stockfish.exe`; then **Test Engine**. Corporate proxies/firewalls may block the GitHub download — use the manual option. |
 | Download fails on an older CPU ("Not a working UCI engine") | The downloader already tries universal → avx2 → sse41 → generic builds. If all fail, download a compatible build manually from the Stockfish releases page. |
 | Board is not found inside the region | Tighten the region around the board (exclude sidebars), raise **Detection sensitivity**, or disable **Auto-detect board** if the region is exactly the board. |
-| Pieces are recognised wrongly / board goes to Review | Calibrate: show the starting position and use **Auto-learn from start**; for mid-game corrections use the palette. Make sure the orientation matches. |
+| Pieces are recognised wrongly / board goes to Review | Calibrate: for a custom or stylised piece set show any position of it and use **Load FEN for this board…** (or show the starting position and use **Auto-learn from start**); for single fixes use the palette. Make sure the orientation matches. |
 | "N square(s) uncertain" | Re-scan when animations/highlights have settled, or calibrate for your theme. The review banner lets you confirm a legal position manually. |
 | Analysis is slow or uses too much CPU | Lower Threads / Hash / depth or time in **Settings → Engine**; choose a weaker preset. |
 | Automatic mode does not play | Check: mouse control is enabled in *Move Behavior*, the mode is *Automatic* or you pressed *Play move* in Assist, the position is trusted/confirmed, it is the selected side's turn, and confirmation was accepted. |

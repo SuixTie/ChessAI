@@ -22,10 +22,13 @@ SQUARE_SIZE = 64
 INNER_START = 8
 INNER_END = 56
 FEAT_SIZE = 24
-# Foreground mass thresholds (tuned on bundled Cburnett templates).
+# Robust occupancy coverage thresholds.  "Strong" pixels differ clearly from
+# the square corners and are wide enough to survive a 3×3 morphological opening,
+# which removes paper creases, board texture, bevels and anti-aliased noise.
+STRONG_DISTANCE = 22.0
 OCCUPANCY_THRESHOLD = 0.050
 OCCUPANCY_SOFT_LOW = 0.035
-OCCUPANCY_SOFT_HIGH = 0.075
+OCCUPANCY_SOFT_HIGH = 0.085
 
 
 class RecognitionUnavailable(RuntimeError):
@@ -197,10 +200,18 @@ def extract_square_feature(rgb: np.ndarray, shift: tuple[int, int] = (0, 0)) -> 
                 core_l = float((lab[:, :, 0] * weights).sum() / total) / 100.0
             core_frac = 0.05
 
+    # Robust occupancy mask: only clear foreground pixels that are thick enough
+    # to survive a 3×3 opening.  Decorative backgrounds (paper creases, tile
+    # bevels, noise gradients) stay below the threshold while piece bodies and
+    # outlines are compact blobs and survive.
+    strong = (dist > STRONG_DISTANCE).astype(np.uint8)
+    strong = cv2.morphologyEx(strong, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+
     # Shift augmentation (applied after extraction; inner crop is unaffected).
     if shift != (0, 0):
         dx, dy = shift
         alpha = np.roll(alpha, (dy, dx), axis=(0, 1))
+        strong = np.roll(strong, (dy, dx), axis=(0, 1))
         if core_area >= 6:
             core_l_image = np.roll(lab[:, :, 0], (dy, dx), axis=(0, 1))
             core_shifted = np.roll(core, (dy, dx), axis=(0, 1))
@@ -208,7 +219,7 @@ def extract_square_feature(rgb: np.ndarray, shift: tuple[int, int] = (0, 0)) -> 
                 core_l = float(np.median(core_l_image[core_shifted > 0])) / 100.0
 
     inner = alpha[INNER_START:INNER_END, INNER_START:INNER_END]
-    mass = float(inner.mean())
+    mass = float(strong[INNER_START:INNER_END, INNER_START:INNER_END].mean())
     small = cv2.resize(inner, (FEAT_SIZE, FEAT_SIZE), interpolation=cv2.INTER_AREA)
     gx = cv2.Sobel(small, cv2.CV_32F, 1, 0, ksize=3)
     gy = cv2.Sobel(small, cv2.CV_32F, 0, 1, ksize=3)
