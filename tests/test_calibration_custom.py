@@ -20,7 +20,7 @@ from PySide6.QtTest import QTest
 
 from app.controller import AppController
 from app.settings import SettingsManager
-from ui.calibration_dialog import DEFAULT_HINT, CalibrationCanvas, CalibrationDialog
+from ui.calibration_dialog import DEFAULT_HINT, PIECE_NAMES, CalibrationCanvas, CalibrationDialog
 from ui.dialogs import FenDialog
 from ui.styles.theme import apply_theme
 from vision.board_analyzer import AnalyzeOptions, BoardAnalyzer
@@ -212,7 +212,9 @@ def test_controller_calibration_learns_only_edited_cells_or_a_whole_preset(
         summary = controller.calibration_summary()
         assert summary["has_user"] is True
         assert len(summary["classes"]) == 12
-        assert summary["samples"] == 24
+        # Up to 8 samples per class (alternating light/dark squares): no class
+        # on this board has more than 8 pieces, so all 32 pieces are learned.
+        assert summary["samples"] == 32
         assert controller.state.board.placement_fen == FANTASY_PLACEMENT
         assert controller.state.board.confidence == 1.0
         assert controller.state.board.recognition_source == "user"
@@ -361,7 +363,7 @@ def test_calibration_dialog_manual_edit_learns_only_the_changed_cell(
         qapp.processEvents()
         initial = dlg.canvas.labels()
         # Pick a real piece the bundled templates recognised wrongly (on this
-        # fantasy board all 32 occupied labels differ from the truth).
+        # fantasy board most occupied labels differ from the truth).
         row, col = next(
             (r, c)
             for r in range(8)
@@ -369,10 +371,10 @@ def test_calibration_dialog_manual_edit_learns_only_the_changed_cell(
             if FANTASY_GRID[r][c] != "." and initial[r][c] != FANTASY_GRID[r][c]
         )
         true_label = FANTASY_GRID[row][col]
-        assert true_label == "bR"  # top-left corner of the fantasy board
+        assert true_label in PIECE_NAMES
 
         dlg._select_tool(true_label)
-        assert dlg.tool_label.text() == "Black rook"
+        assert dlg.tool_label.text() == PIECE_NAMES[true_label][1]
         _target, board, cw, ch = dlg.canvas._layout()
         point = QPoint(
             int(round(board.left() + (col + 0.5) * cw)),
@@ -470,3 +472,81 @@ def test_fen_dialog_prefill_can_be_opened_from_calibration(dark_theme, tmp_path,
     finally:
         fen_dlg.deleteLater()
         dlg.deleteLater()
+
+
+# ---------------------------------------------------------------------------
+# Bevelled squares: calibration must generalise to another capture
+# ---------------------------------------------------------------------------
+
+# Same position as the fantasy fixture, captured separately: different crop and
+# scale, plus a last-move highlight on a7/a6.  Light squares on this theme are
+# bevelled tiles (a whiter frame around a slightly darker panel); the old
+# corner-only background model treated the whole panel as "piece", so black
+# pieces on light squares were read as white.
+BEVEL_BOARD = ROOT / "tests" / "fixtures" / "bevel_board.jpg"
+
+
+@pytest.fixture(scope="module")
+def bevel_frame() -> np.ndarray:
+    return _imread(BEVEL_BOARD)
+
+
+def test_piece_colour_is_independent_of_square_colour_on_bevelled_tiles(tmp_path, bevel_frame):
+    from vision.piece_recognition import extract_square_feature
+
+    squares, _rect = _fantasy_squares_and_rect(tmp_path, bevel_frame)
+    for r in range(8):
+        for c in range(8):
+            label = FANTASY_GRID[r][c]
+            if label == ".":
+                continue
+            feat = extract_square_feature(squares[r][c])
+            if label[0] == "b":
+                assert feat.core_l < 0.5, (r, c, label, feat.core_l)
+            else:
+                assert feat.core_l > 0.65, (r, c, label, feat.core_l)
+            # A piece silhouette never fills the whole square.
+            assert feat.mass < 0.9, (r, c, label, feat.mass)
+
+
+@pytest.mark.parametrize("scale", [1.0, 0.6, 0.45])
+def test_templates_learned_on_one_capture_recognise_another(tmp_path, fantasy_frame, bevel_frame, scale):
+    squares, _rect = _fantasy_squares_and_rect(tmp_path, fantasy_frame)
+    store = CalibrationStore(user_path=tmp_path / "learned.npz")
+    samples: dict[str, list[np.ndarray]] = {}
+    for r in range(8):
+        for c in range(8):
+            label = FANTASY_GRID[r][c]
+            if label != ".":
+                samples.setdefault(label, []).append(squares[r][c])
+    assert store.replace_all(samples) > 0
+
+    frame = bevel_frame
+    if scale != 1.0:
+        frame = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    result, _ = BoardAnalyzer(store).analyze(frame, AnalyzeOptions())
+    assert result is not None and not result.error
+    assert result.visual_grid == FANTASY_GRID
+    assert result.uncertain_cells == []
+    assert result.confidence >= 0.75
+
+
+def test_preset_calibration_keeps_templates_of_pieces_absent_from_the_position(
+    qapp, isolated_data_dir, tmp_path, fantasy_frame
+):
+    squares, _rect = _fantasy_squares_and_rect(tmp_path, fantasy_frame)
+    controller = AppController(SettingsManager())
+    try:
+        controller.apply_calibration(
+            FANTASY_GRID, "white", squares_rgb=squares, learn=True, replace_all=True, learn_cells=None
+        )
+        assert len(controller.store.user_classes()) == 12
+        # A later FEN calibration without queens must not drop the learned queens.
+        no_queens = [["." if cell in ("wQ", "bQ") else cell for cell in row] for row in FANTASY_GRID]
+        controller.apply_calibration(
+            no_queens, "white", squares_rgb=squares, learn=True, replace_all=True, learn_cells=None
+        )
+        assert "wQ" in controller.store.user_classes()
+        assert "bQ" in controller.store.user_classes()
+    finally:
+        controller.shutdown()

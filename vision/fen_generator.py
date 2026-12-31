@@ -1,9 +1,11 @@
 """Conversion between visual recognition grids, orientations and FEN placement."""
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import chess
 
-from core.move_validator import STARTING_PLACEMENT
+from core.move_validator import STARTING_PLACEMENT, validate_placement
 
 CLASS_TO_FEN = {
     "wK": "K", "wQ": "Q", "wR": "R", "wB": "B", "wN": "N", "wP": "P",
@@ -72,73 +74,172 @@ def standard_visual_grid(orientation: str = "white") -> list[list[str]]:
     return placement_to_grid(STARTING_PLACEMENT, orientation)
 
 
+# A signed orientation score below this magnitude is treated as ambiguous.
+# Pawns are the strongest signal because they only move away from their home
+# rank; kings stay near home much longer than the other pieces, while queens,
+# rooks, bishops and knights travel across the board and add more noise than
+# signal on sparse boards.
+ORIENTATION_THRESHOLD = 3.0
+
+
+@dataclass(frozen=True)
+class OrientationResolution:
+    orientation: str
+    resolved: bool
+    detected: str | None = None
+    score: float = 0.0
+    source: str = "fallback"  # setting | evidence | continuity | fallback
+
+
+def orientation_score(labels: list[list[str]]) -> float:
+    """Signed evidence for white being at the bottom of the visual grid.
+
+    Positive values favour white-at-bottom, negative values favour
+    black-at-bottom.  A white pawn on row 6 (second visual row from the bottom)
+    is typical for white-at-bottom and contributes positively; a white pawn on
+    row 1 contributes negatively.  Pawns contribute linearly with their
+    distance from the middle of the board, which stays reliable when pawns
+    advance.  Kings contribute at half weight.  Other pieces are ignored: in
+    the middlegame and endgame they are too mobile and frequently cause the
+    wrong orientation on boards with few pawns.
+    """
+    score = 0.0
+    for r in range(8):
+        dev = r - 3.5
+        for c in range(8):
+            label = labels[r][c]
+            if not isinstance(label, str) or len(label) != 2:
+                continue
+            color = label[0]
+            kind = label[1]
+            if color not in ("w", "b"):
+                continue
+            if kind == "P":
+                weight = 1.0
+            elif kind == "K":
+                weight = 0.5
+            else:
+                continue
+            score += dev * weight if color == "w" else -dev * weight
+    return score
+
+
+def detect_bottom(labels: list[list[str]]) -> str | None:
+    """Return only confident observed orientation, never a previous/default."""
+    score = orientation_score(labels)
+    if score >= ORIENTATION_THRESHOLD:
+        return "white"
+    if score <= -ORIENTATION_THRESHOLD:
+        return "black"
+    return None
+
+
+def _placement_symbol_map(placement_fen: str) -> dict[int, str] | None:
+    text = (placement_fen or "").strip()
+    if not text:
+        return None
+    board = chess.Board(None)
+    try:
+        board.set_board_fen(text.split()[0])
+    except (ValueError, IndexError):
+        return None
+    return {square: piece.symbol() for square, piece in board.piece_map().items()}
+
+
+def _placement_distance(placement_fen: str, reference: dict[int, str]) -> int:
+    board = chess.Board(None)
+    try:
+        board.set_board_fen(placement_fen)
+    except ValueError:
+        return 64
+    current = {square: piece.symbol() for square, piece in board.piece_map().items()}
+    distance = 0
+    for square in range(64):
+        if current.get(square) != reference.get(square):
+            distance += 1
+    return distance
+
+
+def resolve_orientation_info(
+    labels: list[list[str]],
+    setting: str = "auto",
+    previous: str = "white",
+    preferred_turn: str = "white",
+    previous_placement: str = "",
+    previous_resolved: bool = False,
+) -> OrientationResolution:
+    """Resolve orientation with evidence, stickiness and temporal continuity.
+
+    ``previous_placement`` is the canonical (orientation-independent) placement
+    of the last stable board.  A single move changes at most a handful of
+    squares, whereas reading the current grid under the wrong orientation moves
+    every piece to its 180-degree-rotated square.  This lets the resolver reject
+    transient flips and stay resolved in sparse endgames where the board alone
+    no longer reveals which colour is at the bottom.
+    """
+    prev = previous if previous in ("white", "black") else "white"
+    if setting in ("white", "black"):
+        return OrientationResolution(setting, True, source="setting")
+    if setting != "auto":
+        return OrientationResolution(prev, bool(previous_resolved), source="fallback")
+
+    score = orientation_score(labels)
+    if score >= ORIENTATION_THRESHOLD:
+        detected: str | None = "white"
+    elif score <= -ORIENTATION_THRESHOLD:
+        detected = "black"
+    else:
+        detected = None
+
+    reference = _placement_symbol_map(previous_placement) if previous_placement else None
+    if reference is not None:
+        alt = "black" if prev == "white" else "white"
+        placement_prev = grid_to_placement(labels, prev)
+        placement_alt = grid_to_placement(labels, alt)
+        dist_prev = _placement_distance(placement_prev, reference)
+        dist_alt = _placement_distance(placement_alt, reference)
+        valid_prev = validate_placement(placement_prev).ok
+        valid_alt = validate_placement(placement_alt).ok
+
+        # Continuity: the previous orientation explains the board as the same
+        # position (or one move away).  The flipped orientation moves almost
+        # every piece, so it cannot match even a slightly noisy frame.
+        if dist_prev <= 4 and dist_prev < dist_alt:
+            return OrientationResolution(prev, True, detected, score, "continuity")
+        if dist_alt <= 4 and dist_alt < dist_prev:
+            return OrientationResolution(alt, True, detected, score, "continuity")
+        if dist_prev <= 10 and dist_alt - dist_prev >= 8:
+            return OrientationResolution(prev, True, detected, score, "continuity")
+        if dist_alt <= 10 and dist_prev - dist_alt >= 8:
+            return OrientationResolution(alt, True, detected, score, "continuity")
+        if dist_prev < dist_alt and valid_prev and not valid_alt:
+            return OrientationResolution(prev, True, detected, score, "continuity")
+        if dist_alt < dist_prev and valid_alt and not valid_prev:
+            return OrientationResolution(alt, True, detected, score, "continuity")
+
+    if detected is not None:
+        return OrientationResolution(detected, True, detected, score, "evidence")
+
+    return OrientationResolution(prev, bool(previous_resolved), None, score, "fallback")
+
+
 def resolve_orientation(
     labels: list[list[str]],
     setting: str = "auto",
     previous: str = "white",
     preferred_turn: str = "white",
+    previous_placement: str = "",
+    previous_resolved: bool = False,
 ) -> str:
     """Resolve board orientation. Returns 'white' or 'black' (colour at bottom)."""
-    if setting in ("white", "black"):
-        return setting
-    if setting != "auto":
-        return previous if previous in ("white", "black") else "white"
-
-    white_start = standard_visual_grid("white")
-    black_start = standard_visual_grid("black")
-    occ = 0
-    match_white = 0
-    match_black = 0
-    for r in range(8):
-        for c in range(8):
-            if labels[r][c] != ".":
-                occ += 1
-                if labels[r][c] == white_start[r][c]:
-                    match_white += 1
-                if labels[r][c] == black_start[r][c]:
-                    match_black += 1
-    if occ >= 10:
-        if match_white >= occ * 0.75 and match_white >= match_black + 4:
-            return "white"
-        if match_black >= occ * 0.75 and match_black >= match_white + 4:
-            return "black"
-
-    # Heuristic for mid-game positions: the side whose pieces occupy its home
-    # two ranks and whose pawns point away from them gives away the orientation.
-    white_bottom_score = 0
-    white_top_score = 0
-    black_bottom_score = 0
-    black_top_score = 0
-    for r in range(8):
-        for c in range(8):
-            label = labels[r][c]
-            if label.startswith("w"):
-                # white home is the bottom; pawns on rank 2 are the second visual
-                # row from the bottom when white is at the bottom.
-                if r >= 6:
-                    white_bottom_score += 1
-                elif r <= 1:
-                    white_top_score += 1
-                if label == "wP" and r == 6:
-                    white_bottom_score += 3
-                if label == "wP" and r == 1:
-                    white_top_score += 3
-            elif label.startswith("b"):
-                if r <= 1:
-                    black_top_score += 1
-                elif r >= 6:
-                    black_bottom_score += 1
-                if label == "bP" and r == 1:
-                    black_top_score += 3
-                if label == "bP" and r == 6:
-                    black_bottom_score += 3
-    white_votes = white_bottom_score + black_top_score
-    black_votes = black_bottom_score + white_top_score
-    if white_votes >= black_votes + 4 and white_votes > 0:
-        return "white"
-    if black_votes >= white_votes + 4 and black_votes > 0:
-        return "black"
-    return previous if previous in ("white", "black") else "white"
+    return resolve_orientation_info(
+        labels,
+        setting=setting,
+        previous=previous,
+        preferred_turn=preferred_turn,
+        previous_placement=previous_placement,
+        previous_resolved=previous_resolved,
+    ).orientation
 
 
 def visual_square_index(row: int, col: int, orientation: str) -> chess.Square:

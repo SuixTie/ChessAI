@@ -1,4 +1,4 @@
-"""Custom-painted Liquid Glass widgets and form controls."""
+"""Flat controls and transparent sections."""
 from __future__ import annotations
 
 import math
@@ -18,18 +18,15 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import (
-    QBrush,
     QColor,
     QCursor,
     QFont,
     QFontMetrics,
     QKeyEvent,
-    QLinearGradient,
     QMouseEvent,
     QPainter,
     QPainterPath,
     QPen,
-    QRadialGradient,
 )
 from PySide6.QtWidgets import (
     QComboBox,
@@ -59,7 +56,7 @@ def _accent_text_on_soft() -> QColor:
 # ---------------------------------------------------------------------------
 
 class GlassCard(QFrame):
-    """Translucent frosted panel with a soft layered shadow and hairline border."""
+    """Flat section with a single divider. Legacy constructor kept for plugins."""
 
     SHADOW_X = 7
     SHADOW_TOP = 3
@@ -69,7 +66,7 @@ class GlassCard(QFrame):
         super().__init__(parent)
         self._radius = float(radius)
         self._padding = int(padding)
-        self._shadow = bool(shadow)
+        self._shadow = False
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.body = QVBoxLayout(self)
@@ -94,55 +91,8 @@ class GlassCard(QFrame):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         card = self.card_rect()
-        radius = self._radius
-
-        if self._shadow:
-            shadow_color = QColor(*p.card_shadow)
-            # Soft fake blur with several expanding, faint rounded layers.
-            for i in range(7, 0, -1):
-                layer = QColor(shadow_color)
-                layer.setAlpha(max(1, int(shadow_color.alpha() * 0.13)))
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(layer)
-                grow = i * 0.55
-                r = card.adjusted(-grow * 0.35, -grow * 0.1 + 1.5, grow * 0.35, grow + 2.0 + i * 2.3)
-                painter.drawRoundedRect(r, radius + grow * 0.35, radius + grow * 0.35)
-
-        path = QPainterPath()
-        path.addRoundedRect(card, radius, radius)
-        grad = QLinearGradient(card.topLeft(), card.bottomLeft())
-        grad.setColorAt(0.0, qc(p.card_top))
-        grad.setColorAt(1.0, qc(p.card_bottom))
-        painter.fillPath(path, grad)
-
-        # Subtle inner top sheen.
-        painter.save()
-        painter.setClipPath(path)
-        sheen = QLinearGradient(card.left(), card.top(), card.right(), card.top() + card.height() * 0.55)
-        sheen.setColorAt(0.0, qc(p.card_highlight, 38 if t.is_dark else 120))
-        sheen.setColorAt(0.35, qc(p.card_highlight, 0))
-        sheen.setColorAt(1.0, qc(p.card_highlight, 0))
-        painter.fillRect(card, sheen)
-        painter.restore()
-
-        # Hairline glass border.
-        pen = QPen(qc(p.card_border))
-        pen.setWidthF(1.0)
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(card.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
-
-        # Bright specular line along the top edge.
-        if card.width() > radius * 2.5:
-            hl = QLinearGradient(card.left() + radius, card.top(), card.right() - radius, card.top())
-            hi = qc(p.card_highlight, 150 if t.is_dark else 220)
-            mid = QColor(hi)
-            hl.setColorAt(0.0, QColor(hi.red(), hi.green(), hi.blue(), 0))
-            hl.setColorAt(0.5, mid)
-            hl.setColorAt(1.0, QColor(hi.red(), hi.green(), hi.blue(), 0))
-            pen = QPen(QBrush(hl), 1.2)
-            painter.setPen(pen)
-            painter.drawLine(QPointF(card.left() + radius, card.top() + 0.8), QPointF(card.right() - radius, card.top() + 0.8))
+        painter.setPen(QPen(qc(p.divider), 1))
+        painter.drawLine(card.topLeft(), card.topRight())
         painter.end()
 
 
@@ -270,13 +220,7 @@ class ToggleSwitch(QWidget):
         kx = x_min + (x_max - x_min) * self._offset
         knob_rect = QRectF(kx, track.top() + 2, knob_d, knob_d)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 55))
-        painter.drawEllipse(knob_rect.translated(0, 1.2))
-        grad = QLinearGradient(knob_rect.topLeft(), knob_rect.bottomLeft())
-        grad.setColorAt(0.0, QColor("#FFFFFF"))
-        grad.setColorAt(1.0, QColor("#E8ECF4"))
-        painter.setBrush(grad)
-        painter.setPen(QPen(QColor(255, 255, 255, 230), 0.8))
+        painter.setBrush(QColor("#FFFFFF"))
         painter.drawEllipse(knob_rect)
         painter.end()
 
@@ -428,14 +372,9 @@ class SegmentedControl(QWidget):
         ind_w = self._width_for_index(idx)
         x = self._x_for_index(self._indicator)
         ind_rect = QRectF(x, 4, ind_w, self.height() - 8)
-        # selected pill
-        shadow = QColor(0, 0, 0, 50 if t.is_dark else 28)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(shadow)
-        painter.drawRoundedRect(ind_rect.translated(0, 1.2), 10, 10)
         painter.setBrush(qc(t.accent_soft))
         painter.setPen(QPen(qc(t.accent, 150), 1.0))
-        painter.drawRoundedRect(ind_rect, 10, 10)
+        painter.drawRoundedRect(ind_rect, 4, 4)
 
         font = QFont(self.font())
         pos = 4.0
@@ -713,20 +652,14 @@ class TurnIndicator(QWidget):
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         painter.setPen(QPen(qc(t.accent if self._hover else p.inset_border), 1.0))
         painter.setBrush(qc(p.inset_bg))
-        painter.drawRoundedRect(rect, 11, 11)
+        painter.drawRoundedRect(rect, 5, 5)
         # side disc
         c = QPointF(17, self.height() / 2.0)
         if self._turn == "white":
-            grad = QLinearGradient(c.x() - 6, c.y() - 6, c.x() + 6, c.y() + 6)
-            grad.setColorAt(0.0, QColor("#FFFFFF"))
-            grad.setColorAt(1.0, QColor("#D7DEE8"))
-            painter.setBrush(grad)
+            painter.setBrush(QColor("#FFFFFF"))
             painter.setPen(QPen(QColor(10, 16, 28, 90), 1.0))
         else:
-            grad = QLinearGradient(c.x() - 6, c.y() - 6, c.x() + 6, c.y() + 6)
-            grad.setColorAt(0.0, QColor("#3A4558"))
-            grad.setColorAt(1.0, QColor("#0D1320"))
-            painter.setBrush(grad)
+            painter.setBrush(QColor("#162022"))
             painter.setPen(QPen(QColor(255, 255, 255, 80), 1.0))
         painter.drawEllipse(c, 6.2, 6.2)
         font = QFont(self.font())
@@ -846,24 +779,16 @@ class EvalBar(QWidget):
         clip.addRoundedRect(inner, inner.height() / 2, inner.height() / 2)
         painter.setClipPath(clip)
         # dark half
-        dark_grad = QLinearGradient(inner.topLeft(), inner.bottomRight())
-        dark_grad.setColorAt(0.0, QColor("#2A3448"))
-        dark_grad.setColorAt(1.0, QColor("#141B2B"))
+        dark_grad = QColor("#283233")
         painter.fillRect(inner, dark_grad)
         # white share
         white_w = inner.width() * share
         white_rect = QRectF(inner.left(), inner.top(), white_w, inner.height())
-        white_grad = QLinearGradient(white_rect.topLeft(), white_rect.topRight())
-        white_grad.setColorAt(0.0, QColor("#FFFFFF"))
-        white_grad.setColorAt(1.0, QColor("#E3E9F4"))
+        white_grad = QColor("#F2F5F1")
         painter.fillRect(white_rect, white_grad)
         # marker
         x = inner.left() + white_w
-        glow = QColor(t.accent)
-        glow.setAlpha(80)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(glow)
-        painter.drawRoundedRect(QRectF(x - 5, inner.top(), 10, inner.height()), 4, 4)
         painter.setBrush(qc(t.accent))
         painter.drawRoundedRect(QRectF(x - 1.6, inner.top() - 1, 3.2, inner.height() + 2), 1.6, 1.6)
         painter.restore()
@@ -1129,9 +1054,7 @@ class AccentPicker(QWidget):
                 painter.setPen(QPen(qc(t.palette.card_highlight, 160), 1.5))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawEllipse(QPointF(cx, cy), 14, 14)
-            grad = QRadialGradient(QPointF(cx - 3, cy - 4), 16)
-            grad.setColorAt(0.0, color.lighter(125))
-            grad.setColorAt(1.0, color)
+            grad = color
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(grad)
             painter.drawEllipse(QPointF(cx, cy), 10, 10)

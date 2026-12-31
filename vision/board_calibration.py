@@ -153,12 +153,14 @@ class CalibrationStore:
     def add_samples(self, samples: dict[str, list[np.ndarray]], replace: bool = False) -> int:
         """Add calibration square crops. Returns number of accepted samples."""
         accepted = 0
+        changed = False
         with self._lock:
             for cls, lst in samples.items():
                 if cls not in PIECE_CLASS_SET:
                     continue
-                if replace:
+                if replace and self._user[cls]:
                     self._user[cls] = []
+                    changed = True
                 for raw in lst:
                     arr = _normalise_sample(raw)
                     if arr is None:
@@ -174,9 +176,9 @@ class CalibrationStore:
                     accepted += 1
                     if len(self._user[cls]) > MAX_USER_SAMPLES_PER_CLASS:
                         self._user[cls].pop(0)
-            if accepted:
+            if accepted or changed:
                 self._bump()
-        if accepted:
+        if accepted or changed:
             self.save()
         return accepted
 

@@ -85,16 +85,7 @@ class FramelessWindow(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         rect = self.ambient_rect()
         radius = 0.0 if (self.isMaximized() and not self._dialog) else self._radius
-        if self._dialog and self._outer_shadow > 0:
-            # Layered soft shadow behind the dialog.
-            path = QPainterPath()
-            path.addRoundedRect(rect, radius, radius)
-            for i in range(self._outer_shadow, 0, -1):
-                alpha = int(10 + 70 * (1.0 - i / max(1, self._outer_shadow)) ** 2)
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(0, 0, 0, min(alpha, 55)))
-                painter.drawRoundedRect(rect.adjusted(-i * 0.35, -i * 0.2 + 2, i * 0.35, i * 0.6 + 3), radius + i * 0.3, radius + i * 0.3)
-        paint_ambient_background(painter, rect, t, radius)
+        paint_ambient_background(painter, rect, t, radius, 97 if self._dialog else getattr(self, "surface_opacity", 88))
         painter.end()
 
     # ------------------------------------------------------------------- events

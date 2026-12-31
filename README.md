@@ -1,19 +1,11 @@
 # ChessAI — Vision Chess Assistant
 
-A Windows desktop chess assistant with a Liquid Glass interface. ChessAI captures a chess board from
+Windows: run `Start.cmd` with Python 3.10+ on PATH. First launch installs dependencies in `.venv`. Choose Stockfish in Settings → Engine.
+
+A Windows desktop chess assistant with a flat, transparent interface. ChessAI captures a chess board from
 your screen, recognises the pieces, converts the position to FEN, evaluates it with a local
 [Stockfish](https://stockfishchess.org/) engine and — only when you explicitly allow it — can play the
 move with the mouse in local or offline games.
-
-![ChessAI main window (dark theme)](docs/screenshots/main-dark.png)
-
-| Light theme | Settings → Difficulty |
-| --- | --- |
-| ![Light theme](docs/screenshots/main-light.png) | ![Difficulty presets](docs/screenshots/settings-difficulty.png) |
-
-| Board calibration | Region selector | Stockfish auto-download |
-| --- | --- | --- |
-| ![Calibration dialog](docs/screenshots/calibration.png) | ![Region selector](docs/screenshots/region-selector.png) | ![Stockfish download](docs/screenshots/stockfish-download.png) |
 
 > **Fair play.** Automatic mode (mouse control) is intended only for local, offline or explicitly
 > permitted games (e.g. playing against a local engine, testing, or practising on your own board).
@@ -68,7 +60,7 @@ move with the mouse in local or offline games.
 - **Move behaviour controls** — confirmation before every mouse move, mouse-control master switch,
   random move delay range, click or drag, promotion piece, move verification, timeouts, auto-stop on
   error.
-- **Liquid Glass UI** — frameless custom windows, frosted glass cards, rounded corners, accent
+- **Minimal UI** — adjustable background opacity (60–100%), flat panels, accent
   colours, subtle animations, dark and light themes, inline status notifications, custom dialogs and a
   tray icon. Overlay frames, dialogs and cards are laid out so that they never cover each other.
 - **Extras** — move history, evaluation bar and candidate lines, FEN copy/paste with validation, PGN
@@ -164,7 +156,7 @@ you.
   board), plus the primary action button (*Analyze*, *Play move*, *Confirm & play*, …).
 - **Move History card** — recognised and played moves with SAN and origin badges, and live CPU / RAM /
   app-memory meters.
-- **Bottom dock** — **Scan Board**, **Start / Pause** (F6), the mode selector
+- **Top toolbar** — **Scan Board**, **Start / Pause** (F6), the mode selector
   (*Analysis | Assist | Auto*) and the red **STOP** button (F8).
 
 ### Keyboard shortcuts
@@ -172,18 +164,24 @@ you.
 | Key | Action |
 | --- | --- |
 | `F8` | **STOP** — emergency stop: halt automation and pause scanning (works anywhere in the app) |
+| `F9` | Hide or show analysis and move history |
+| `Ctrl+O` / `Ctrl+L` | Open PGN / load FEN |
+| `Ctrl+Shift+C` | Copy FEN |
+| `Ctrl+Enter` | Analyze now |
+| `Ctrl+F` | Find a setting in Settings |
+| `I` / `E` | Inspect / erase in calibration |
 | `F6` | Start / pause live tracking |
 | `Ctrl+,` | Open Settings |
 | `Esc` | Cancel the active dialog / leave the region selector |
 
 ### Scanning and tracking
 
-1. **Select the board region.** Click **Scan Board** (or **Start**). If no region is stored, the main
+1. **Select the board region.** Click **Scan Board** for a fresh selection every time. The main
    window hides and a translucent selector covers the chosen monitor. Drag a rectangle around the
    chess board, then press `Enter`, double-click, or click **Use Selection**. `Esc` or right-click
    cancels. The region is stored as fractions of the monitor, so it survives resolution changes at the
    same aspect ratio.
-2. **Scan Board** takes a single snapshot, recognises the position and analyses it.
+2. **Scan Board** captures once before restoring the window. Calibrate reuses a failed snapshot. No scanning at startup. Keep ChessAI away from the selected board for live tracking.
 3. **Start** (F6) enables continuous tracking at the configured scan rate (default 2 frames per
    second). A new position is accepted only after it is stable for `stable_frames` consecutive frames
    and passes validation. Each legal move updates the history; the engine then analyses the new
@@ -238,14 +236,12 @@ by the bundled templates — the board is flagged for review with a low confiden
 trusted. Calibration teaches ChessAI what your pieces look like directly from the captured screen; a
 complete custom set takes about 20 seconds.
 
-![Calibration dialog](docs/screenshots/calibration.png)
 
 The calibration canvas always shows the real captured board — recognised pieces are never replaced by
 guessed icon overlays. Instead each recognised piece gets a compact text badge (for example `wQ`) in
 the top-left corner of its square and uncertain squares get an orange dot in the top-right corner, so
 you compare labels with the actual artwork. Squares you edit are outlined in the accent colour.
 
-![Calibration with a custom piece set loaded from a FEN](docs/screenshots/calibration-custom.png)
 
 **Learning a custom set from a mid-game board (Load FEN — recommended for non-standard pieces)**
 
@@ -363,7 +359,7 @@ Safety rules in all modes:
 - **STOP** (button or F8) cancels the pending move, stops the execution worker and pauses tracking.
 - Changing settings, losing the board region, a new unrecognised board state, or an invalid position
   aborts any planned move.
-- *Play for* can be limited to **Side to move**, **White** or **Black**.
+- **Settings → Move Behavior → Auto-play side → Auto (bottom side)** follows the colour at the bottom in Automatic mode, independently of the saved calibration orientation. A board flip can switch the selected side. If recognition is ambiguous, automatic moves wait. Choose White only or Black only for a fixed colour. Side to move (both) still plays both sides.
 - Moves are executed as a mouse **click** (from-square, then to-square) or a **drag** with a configurable
   duration. Promotion moves click the promotion slot in the overlay (Queen, Knight, Rook, Bishop, from
   the edge towards the centre); the preferred piece is chosen in *Move Behavior* but the confirmation
@@ -538,10 +534,10 @@ ChessAI/
 │   ├── board_widget.py          # board preview, highlights, best-move arrow
 │   ├── calibration_dialog.py    # interactive calibration
 │   ├── capture_overlay.py       # translucent region selector
-│   ├── dialogs.py               # glass dialogs (message, FEN, confirm, download)
+│   ├── dialogs.py               # flat dialogs (message, FEN, confirm, download)
 │   ├── frameless.py             # custom frameless window base
 │   ├── icons.py                 # SVG icon/pixmap rendering
-│   ├── styles/theme.py          # Liquid Glass palette tokens + QSS builder
+│   ├── styles/theme.py          # minimal palette tokens + QSS builder
 │   ├── widgets/                 # controls, title bar, analysis panel, history
 │   └── animations/transitions.py
 ├── resources/
@@ -554,7 +550,6 @@ ChessAI/
 │   ├── smoke_flows.py           # end-to-end UI flow checks
 │   └── build_exe.ps1            # PyInstaller build helper
 ├── tests/                       # pytest suite (132 tests, fixtures/fantasy_board.jpg)
-├── docs/screenshots/            # screenshots used in this README
 └── packaging/version_info.txt   # Windows version resource for the exe
 ```
 
@@ -609,7 +604,7 @@ ChessAI/
 - **python-chess** (GPLv3), **PySide6 / Qt 6** (LGPLv3), **OpenCV** (Apache 2.0), **NumPy** (BSD),
   **MSS** (MIT), **psutil** (BSD), **PyAutoGUI** (BSD), **PyInstaller** (GPLv2 with bootloader
   exception).
-- The bundled UI icons, logo and Liquid Glass styling were generated for this project.
+- The bundled UI icons, logo and minimal styling were generated for this project.
 
 If you distribute a built executable, review the licences of the bundled third-party components (in
 particular Qt/PySide6 LGPLv3 and python-chess GPLv3) for your distribution model.

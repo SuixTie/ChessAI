@@ -268,6 +268,8 @@ def download_latest_stockfish(
 
     The executable is stored as ``<engine_dir>/stockfish.exe``.  Returns its path.
     """
+    if cancel_event is not None and cancel_event.is_set():
+        raise DownloadCancelled("Download cancelled")
     if sys.platform != "win32":
         raise EngineDownloadError("Automatic Stockfish download is implemented for Windows builds only")
     dest_dir = Path(destination_dir) if destination_dir else engine_dir()

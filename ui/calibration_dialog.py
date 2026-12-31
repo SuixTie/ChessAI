@@ -65,7 +65,7 @@ START_HINT = (
 )
 FEN_HINT = (
     "FEN labels are loaded for the current orientation. Press Apply to sample every piece shown "
-    "on the board from your theme; previous custom templates are replaced."
+    "on the board from your theme; custom templates of those pieces are replaced."
 )
 
 
@@ -456,8 +456,8 @@ class CalibrationDialog(GlassDialog):
 
     def _build_ui(self) -> None:
         desc = QLabel(
-            "Compare each label with the real piece on the board. Pick a piece (or Empty) and click any wrong "
-            "square, or label the whole board at once with Load FEN or Auto-learn."
+            "1. Check orientation.    2. Load FEN or select a piece and correct the squares.    "
+            "3. Apply calibration."
         )
         desc.setProperty("role", "secondary")
         desc.setWordWrap(True)
@@ -522,6 +522,10 @@ class CalibrationDialog(GlassDialog):
         self._tool_group.setExclusive(True)
         for idx, (key, caption) in enumerate(tools):
             btn = self._make_tool_button(key, caption)
+            if key in ("empty", "inspect"):
+                shortcut = "E" if key == "empty" else "I"
+                btn.setShortcut(shortcut)
+                btn.setToolTip(f"{btn.toolTip()} ({shortcut})")
             self._tool_buttons[key] = btn
             self._tool_group.addButton(btn, idx)
             gl.addWidget(btn, idx // 5, idx % 5)

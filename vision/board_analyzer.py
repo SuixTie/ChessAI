@@ -9,7 +9,12 @@ import numpy as np
 
 from vision.board_calibration import CalibrationStore
 from vision.board_detector import BoardDetection, BoardDetector, crop_board, split_squares
-from vision.fen_generator import grid_to_placement, resolve_orientation, visual_square_index
+from vision.fen_generator import (
+    grid_to_placement,
+    resolve_orientation,
+    resolve_orientation_info,
+    visual_square_index,
+)
 from vision.piece_recognition import GridRecognition, RecognitionUnavailable, recognize_grid, trimmed_confidence
 
 log = logging.getLogger(__name__)
@@ -19,6 +24,8 @@ log = logging.getLogger(__name__)
 class AnalyzeOptions:
     orientation_setting: str = "auto"
     previous_orientation: str = "white"
+    previous_orientation_resolved: bool = False
+    previous_placement: str = ""
     detection_sensitivity: float = 0.5
     auto_detect_board: bool = True
     use_templates: bool = True
@@ -66,6 +73,23 @@ class CalibrationContext:
     monitor_rect: tuple[int, int, int, int]
     roi_rect: tuple[int, int, int, int]
     board_rect_abs: tuple[int, int, int, int]
+    orientation_resolved: bool = True
+
+
+    def as_snapshot(self) -> RecognitionFrameResult:
+        """Use the exact calibration frame and labels, without another screenshot."""
+        h, w = self.roi_bgr.shape[:2]
+        return RecognitionFrameResult(
+            visual_grid=self.grid.labels, confidences=self.grid.confidences,
+            uncertain_cells=list(self.grid.uncertain),
+            uncertain_squares=[visual_square_index(r, c, self.orientation) for r, c in self.grid.uncertain],
+            placement_fen=self.placement_fen, orientation=self.orientation,
+            confidence=self.confidence, source=self.grid.source, board_rect=self.board_rect,
+            board_rect_abs=self.board_rect_abs, monitor_rect=self.monitor_rect,
+            roi_rect=self.roi_rect, frame_size=(w, h), stable=True,
+            detection_method=self.detection.method, detection_confidence=self.detection.confidence,
+            orientation_resolved=self.orientation_resolved,
+        )
 
 
 class BoardAnalyzer:
@@ -114,7 +138,14 @@ class BoardAnalyzer:
                 use_templates=options.use_templates,
                 fallback_heuristic=options.fallback_heuristic,
             )
-            orientation = resolve_orientation(grid.labels, options.orientation_setting, options.previous_orientation)
+            orientation_info = resolve_orientation_info(
+                grid.labels,
+                setting=options.orientation_setting,
+                previous=options.previous_orientation,
+                previous_placement=options.previous_placement,
+                previous_resolved=options.previous_orientation_resolved,
+            )
+            orientation = orientation_info.orientation
             placement = grid_to_placement(grid.labels, orientation)
             uncertain_squares = [visual_square_index(r, c, orientation) for r, c in grid.uncertain]
             confidence = trimmed_confidence(grid)
@@ -134,6 +165,7 @@ class BoardAnalyzer:
                 frame_size=(fw, fh),
                 detection_confidence=det_conf,
                 detection_method=det_method,
+                orientation_resolved=orientation_info.resolved,
             )
             return result, detection
         except RecognitionUnavailable as exc:
@@ -183,7 +215,14 @@ class BoardAnalyzer:
         grid = recognize_grid(
             squares, self.store, use_templates=options.use_templates, fallback_heuristic=options.fallback_heuristic
         )
-        orientation = resolve_orientation(grid.labels, options.orientation_setting, options.previous_orientation)
+        orientation_info = resolve_orientation_info(
+            grid.labels,
+            setting=options.orientation_setting,
+            previous=options.previous_orientation,
+            previous_placement=options.previous_placement,
+            previous_resolved=options.previous_orientation_resolved,
+        )
+        orientation = orientation_info.orientation
         placement = grid_to_placement(grid.labels, orientation)
         confidence = trimmed_confidence(grid)
         board_abs = (roi_rect[0] + x, roi_rect[1] + y, w, h)
@@ -200,6 +239,7 @@ class BoardAnalyzer:
             monitor_rect=monitor_rect,
             roi_rect=roi_rect,
             board_rect_abs=board_abs,
+            orientation_resolved=orientation_info.resolved,
         )
 
 

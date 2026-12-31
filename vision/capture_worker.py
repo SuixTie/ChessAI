@@ -32,6 +32,7 @@ class CaptureWorkerConfig:
     min_confidence: float = 0.60
     save_debug_frames: bool = False
     previous_orientation: str = "white"
+    previous_orientation_resolved: bool = False
 
 
 class CaptureWorker(QThread):
@@ -57,8 +58,11 @@ class CaptureWorker(QThread):
         self._det_conf = 0.0
         self._det_method = "grid"
         self._last_placement: str | None = None
+        self._reference_placement: str | None = None
         self._stable_count = 0
         self._previous_orientation = "white"
+        self._previous_orientation_resolved = False
+        self._configured = False
         self._orientation_setting = "auto"
         self._use_templates = True
         self._fallback = True
@@ -82,6 +86,17 @@ class CaptureWorker(QThread):
         with self._lock:
             old = self._config
             self._config = replace(config, region_norm=list(config.region_norm) if config.region_norm else None)
+            if config.orientation_setting in ("white", "black"):
+                # Explicit orientation always wins and is immediately resolved.
+                self._previous_orientation = config.orientation_setting
+                self._previous_orientation_resolved = True
+            elif not self._configured:
+                # First configuration under auto orientation: accept the
+                # controller's seed (e.g. an explicit recognition setting).
+                seed = config.previous_orientation
+                self._previous_orientation = seed if seed in ("white", "black") else "white"
+                self._previous_orientation_resolved = bool(config.previous_orientation_resolved)
+            self._configured = True
             if (
                 old.monitor_index != config.monitor_index
                 or old.region_norm != config.region_norm
@@ -122,6 +137,16 @@ class CaptureWorker(QThread):
             self._reset_stability = True
         self._wake.set()
 
+    def seed_orientation(self, orientation: str, resolved: bool = True) -> None:
+        """Set the known board orientation (e.g. after calibration/manual fix)."""
+        with self._lock:
+            if orientation in ("white", "black"):
+                self._previous_orientation = orientation
+                self._previous_orientation_resolved = bool(resolved)
+            self._reference_placement = None
+            self._reset_stability = True
+        self._wake.set()
+
     def stop(self) -> None:
         self._stop_event.set()
         self._wake.set()
@@ -159,11 +184,12 @@ class CaptureWorker(QThread):
             log.debug("Could not save debug frame: %s", exc)
 
     def _options(self, cfg: CaptureWorkerConfig) -> AnalyzeOptions:
+        previous = self._previous_orientation if cfg.orientation_setting == "auto" else cfg.orientation_setting
         return AnalyzeOptions(
             orientation_setting=cfg.orientation_setting,
-            previous_orientation=self._previous_orientation
-            if cfg.orientation_setting == "auto"
-            else cfg.orientation_setting,
+            previous_orientation=previous,
+            previous_orientation_resolved=self._previous_orientation_resolved,
+            previous_placement=self._reference_placement or "",
             detection_sensitivity=cfg.detection_sensitivity,
             auto_detect_board=cfg.auto_detect_board,
             use_templates=cfg.use_templates,
@@ -189,13 +215,18 @@ class CaptureWorker(QThread):
                 if reset_det:
                     self._board_rect = None
                     self._monitor = None
+                    self._reference_placement = None
                 if rescan:
                     self._board_rect = None
+                    self._reference_placement = None
                 if reset_stab or cfg.orientation_setting != self._orientation_setting:
                     self._reset_buffers()
+                if cfg.orientation_setting != self._orientation_setting:
+                    self._reference_placement = None
                 self._orientation_setting = cfg.orientation_setting
                 if cfg.orientation_setting in ("white", "black"):
                     self._previous_orientation = cfg.orientation_setting
+                    self._previous_orientation_resolved = True
 
                 if not cfg.active or not cfg.region_norm:
                     if reset_stab:
@@ -248,14 +279,22 @@ class CaptureWorker(QThread):
                         if cfg.save_debug_frames and frame is not None:
                             self._save_debug_frame(frame, "recognition_error")
                     else:
-                        if cfg.orientation_setting == "auto" and result.orientation in ("white", "black"):
+                        if (
+                            cfg.orientation_setting == "auto"
+                            and result.orientation_resolved
+                            and result.orientation in ("white", "black")
+                        ):
                             self._previous_orientation = result.orientation
+                            self._previous_orientation_resolved = True
                         if result.placement_fen == self._last_placement:
                             self._stable_count += 1
                         else:
                             self._last_placement = result.placement_fen
                             self._stable_count = 1
                         result.stable = self._stable_count >= max(1, cfg.stable_frames)
+                        if result.stable and result.orientation_resolved:
+                            # Only stable boards become the continuity reference.
+                            self._reference_placement = result.placement_fen
                         if not result.stable and result.confidence < 0.25 and cfg.save_debug_frames:
                             self._save_debug_frame(frame, "low_confidence")
                     self.resultReady.emit(result)

@@ -1,11 +1,9 @@
-"""Custom Liquid Glass title bar."""
+"""Window navigation."""
 from __future__ import annotations
 
 from PySide6.QtCore import QPoint, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from ui.icons import logo_pixmap
 from ui.styles.theme import qc, theme_manager, tokens
 from ui.widgets.controls import ElidedLabel, IconButton, StatusPill
 
@@ -32,7 +30,8 @@ class TitleBar(QWidget):
         lay.setSpacing(8)
 
         self.logo = QLabel()
-        self.logo.setPixmap(logo_pixmap(36))
+        self.logo.setText("♞")
+        self.logo.setStyleSheet("font-size: 31px;")
         self.logo.setFixedSize(38, 38)
         self.logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lay.addWidget(self.logo)
@@ -42,7 +41,7 @@ class TitleBar(QWidget):
         title_col.setSpacing(0)
         self.title_label = QLabel("ChessAI")
         self.title_label.setProperty("role", "brand")
-        self.subtitle_label = QLabel("Vision Chess Assistant")
+        self.subtitle_label = QLabel("Board workspace")
         self.subtitle_label.setProperty("role", "tertiary")
         title_col.addWidget(self.title_label)
         title_col.addWidget(self.subtitle_label)
@@ -137,17 +136,3 @@ class TitleBar(QWidget):
             return
         super().mouseDoubleClickEvent(event)
 
-    def paintEvent(self, event) -> None:  # noqa: N802
-        t = tokens()
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        y = self.height() - 0.5
-        grad = QLinearGradient(12, y, self.width() - 12, y)
-        base = QColor(t.palette.divider)
-        grad.setColorAt(0.0, QColor(base.red(), base.green(), base.blue(), 0))
-        grad.setColorAt(0.2, base)
-        grad.setColorAt(0.8, base)
-        grad.setColorAt(1.0, QColor(base.red(), base.green(), base.blue(), 0))
-        painter.setPen(QPen(QBrush(grad), 1.0))
-        painter.drawLine(12.0, y, self.width() - 12.0, y)
-        painter.end()

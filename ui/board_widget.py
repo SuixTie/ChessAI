@@ -6,14 +6,11 @@ import math
 import chess
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Property, QPropertyAnimation, QEasingCurve
 from PySide6.QtGui import (
-    QBrush,
     QColor,
     QFont,
-    QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
-    QRadialGradient,
 )
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
@@ -139,16 +136,8 @@ class BoardWidget(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         x0, y0, side = self._board_geometry()
-        radius = max(14.0, side * 0.034)
+        radius = 5.0
         board_rect = QRectF(x0, y0, side, side)
-
-        # Soft outer shadow beneath the board slab.
-        for i in range(6, 0, -1):
-            shadow = QColor(0, 0, 0, 16 if t.is_dark else 10)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(shadow)
-            grow = i * 0.9
-            painter.drawRoundedRect(board_rect.adjusted(-grow * 0.3, grow * 0.5, grow * 0.3, grow * 1.4), radius + grow * 0.3, radius + grow * 0.3)
 
         path = QPainterPath()
         path.addRoundedRect(board_rect, radius, radius)
@@ -164,14 +153,7 @@ class BoardWidget(QWidget):
         for r in range(8):
             for c in range(8):
                 rect = QRectF(x0 + c * cell, y0 + r * cell, cell + 0.5, cell + 0.5)
-                grad = QLinearGradient(rect.topLeft(), rect.bottomLeft())
-                if (r + c) % 2 == 0:
-                    grad.setColorAt(0.0, light_col)
-                    grad.setColorAt(1.0, light_alt)
-                else:
-                    grad.setColorAt(0.0, dark_col)
-                    grad.setColorAt(1.0, dark_alt)
-                painter.fillRect(rect, grad)
+                painter.fillRect(rect, light_col if (r + c) % 2 == 0 else dark_col)
 
         # Last-move highlight
         if self._last_move is not None and not self._placeholder:
@@ -192,13 +174,7 @@ class BoardWidget(QWidget):
             if king_sq is not None:
                 col, row = self._visual_pos(king_sq)
                 center = QPointF(x0 + (col + 0.5) * cell, y0 + (row + 0.5) * cell)
-                rad = QRadialGradient(center, cell * 0.72)
-                rad.setColorAt(0.0, QColor(255, 86, 72, 190))
-                rad.setColorAt(0.55, QColor(255, 70, 60, 92))
-                rad.setColorAt(1.0, QColor(255, 70, 60, 0))
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(rad)
-                painter.drawEllipse(center, cell * 0.72, cell * 0.72)
+                painter.fillRect(QRectF(center.x()-cell/2, center.y()-cell/2, cell, cell), QColor(232,62,56,145))
 
         # Hover square subtle ring
         if self._hover_square is not None and not self._placeholder:
@@ -281,12 +257,6 @@ class BoardWidget(QWidget):
 
         painter.restore()
 
-        # Glass edge highlight
-        pen = QPen(qc(p.card_highlight, 110 if t.is_dark else 220))
-        pen.setWidthF(1.1)
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(board_rect.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
         painter.end()
 
     def _draw_arrow(self, painter: QPainter, x0: float, y0: float, cell: float, t) -> None:
@@ -341,24 +311,10 @@ class BoardWidget(QWidget):
             draw_path.lineTo(base)
         progress = max(0.0, min(1.0, self._arrow_progress))
         accent = qc(t.accent)
-        glow = QColor(accent)
-        glow.setAlpha(60)
-        # Shadow
-        shadow_pen = QPen(QColor(0, 0, 0, 55), width + 2.5)
-        shadow_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        shadow_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.save()
-        painter.setOpacity(progress)
-        painter.translate(1.2, 2.0)
-        painter.setPen(shadow_pen)
+        painter.setOpacity(progress * 0.9)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawPath(draw_path)
-        painter.translate(-1.2, -2.0)
-        # Main gradient stroke
-        grad = QLinearGradient(p0, p2)
-        grad.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), 168))
-        grad.setColorAt(1.0, QColor(accent.red(), accent.green(), accent.blue(), 226))
-        pen = QPen(QBrush(grad), width)
+        pen = QPen(accent, width)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.setPen(pen)
@@ -367,8 +323,6 @@ class BoardWidget(QWidget):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(accent.red(), accent.green(), accent.blue(), 190))
         painter.drawEllipse(p0, width * 0.72, width * 0.72)
-        painter.setBrush(QColor(255, 255, 255, 50))
-        painter.drawEllipse(QPointF(p0.x() - width * 0.2, p0.y() - width * 0.2), width * 0.32, width * 0.32)
         # Arrow head
         tip = QPointF(p2.x(), p2.y())
         left = QPointF(tip.x() - tx * head_len + nx * head_half, tip.y() - ty * head_len + ny * head_half)
@@ -382,9 +336,6 @@ class BoardWidget(QWidget):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(accent.red(), accent.green(), accent.blue(), 238))
         painter.drawPath(head)
-        # Soft highlight line on arrowhead
-        painter.setPen(QPen(QColor(255, 255, 255, 70), 1.0))
-        painter.drawLine(QPointF(tip.x() * 0.92 + back.x() * 0.08, tip.y() * 0.92 + back.y() * 0.08), QPointF(back.x(), back.y()))
         painter.restore()
 
     # ------------------------------------------------------------------- events

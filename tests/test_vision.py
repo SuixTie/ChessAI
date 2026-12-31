@@ -2,15 +2,20 @@
 from __future__ import annotations
 
 import chess
+import cv2
 import pytest
 
 from tests.helpers import grid_matches_placement, render_board_image
 from vision.board_analyzer import AnalyzeOptions, BoardAnalyzer
 from vision.board_calibration import CalibrationStore
 from vision.fen_generator import (
+    ORIENTATION_THRESHOLD,
+    detect_bottom,
     grid_to_placement,
+    orientation_score,
     placement_to_grid,
     resolve_orientation,
+    resolve_orientation_info,
     square_to_visual,
     standard_visual_grid,
     visual_square_index,
@@ -86,6 +91,67 @@ def test_auto_orientation_midgame_votes_and_fallback():
     assert resolve_orientation(empty, "weird", "black") == "black"
 
 
+def test_detect_bottom_only_with_confident_evidence():
+    assert detect_bottom(standard_visual_grid("white")) == "white"
+    assert detect_bottom(standard_visual_grid("black")) == "black"
+    assert orientation_score(standard_visual_grid("white")) >= ORIENTATION_THRESHOLD
+    assert orientation_score(standard_visual_grid("black")) <= -ORIENTATION_THRESHOLD
+    # Kings alone move around too much to prove which colour sits at the bottom.
+    kings = placement_to_grid("8/5k2/8/8/3K4/8/8/8", "white")
+    assert abs(orientation_score(kings)) < ORIENTATION_THRESHOLD
+    assert detect_bottom(kings) is None
+    assert detect_bottom([["."] * 8 for _ in range(8)]) is None
+
+
+def test_resolve_orientation_reports_resolution_in_fallbacks():
+    empty = [["."] * 8 for _ in range(8)]
+    unresolved = resolve_orientation_info(empty, "auto", "black", previous_resolved=False)
+    assert unresolved.orientation == "black"
+    assert unresolved.resolved is False and unresolved.source == "fallback" and unresolved.detected is None
+    kept = resolve_orientation_info(empty, "auto", "black", previous_resolved=True)
+    assert kept.orientation == "black"
+    assert kept.resolved is True and kept.source == "fallback" and kept.detected is None
+    explicit = resolve_orientation_info(empty, "white", "black", previous_resolved=False)
+    assert explicit.orientation == "white" and explicit.resolved is True and explicit.source == "setting"
+    weird = resolve_orientation_info(standard_visual_grid("white"), "weird", "black", previous_resolved=False)
+    assert weird.orientation == "black" and weird.resolved is False
+    evidence = resolve_orientation_info(standard_visual_grid("white"), "auto", "black", previous_resolved=False)
+    assert evidence.orientation == "white"
+    assert evidence.resolved is True and evidence.source == "evidence" and evidence.detected == "white"
+
+
+def test_resolve_orientation_continuity_for_sparse_endgame():
+    # K+P vs K: too few pawns/kings for standalone orientation evidence.
+    fen = "8/5k2/8/4P3/3K4/8/8/8"
+    labels = placement_to_grid(fen, "white")
+    assert detect_bottom(labels) is None
+    info = resolve_orientation_info(
+        labels, "auto", "white", previous_placement=fen, previous_resolved=True
+    )
+    assert info.orientation == "white"
+    assert info.resolved is True and info.source == "continuity" and info.detected is None
+    # The same board shown flipped matches the previous position only when
+    # read as black-at-bottom, so continuity corrects a wrong previous guess.
+    flipped = placement_to_grid(fen, "black")
+    stuck = resolve_orientation_info(
+        flipped, "auto", "white", previous_placement=fen, previous_resolved=True
+    )
+    assert stuck.orientation == "black"
+    assert stuck.resolved is True and stuck.source == "continuity"
+    # Without a reference the ambiguous grid cannot claim a new resolution.
+    bare = resolve_orientation_info(labels, "auto", "black", previous_resolved=False)
+    assert bare.orientation == "black" and bare.resolved is False and bare.source == "fallback"
+
+
+def test_resolve_orientation_ignores_unrelated_reference_and_uses_evidence():
+    start = standard_visual_grid("white")
+    info = resolve_orientation_info(
+        start, "auto", "black", previous_placement="8/8/8/8/8/8/8/8", previous_resolved=True
+    )
+    assert info.orientation == "white"
+    assert info.resolved is True and info.source == "evidence"
+
+
 # ------------------------------------------------------ synthetic recognition
 @pytest.fixture(scope="module")
 def store():
@@ -135,6 +201,119 @@ def test_end_to_end_recognition(store, name, board_factory, orientation, board_p
     assert abs(dw - board_px) <= 12 and abs(dh - board_px) <= 12
 
 
+def _frame_with_overlays(
+    board: chess.Board,
+    *,
+    orientation: str = "white",
+    board_px: int = 560,
+    origin: tuple[int, int] = (40, 40),
+    light: str = "#F0EADF",
+    dark: str = "#6E8C8C",
+    dots: tuple[tuple[int, int], ...] = (),
+    rings: tuple[tuple[int, int], ...] = (),
+    ring_radius: float = 0.40,
+    ring_thick: float = 0.06,
+    ring_color: tuple[int, int, int] = (64, 64, 64),
+    dot_radius: float = 0.14,
+    dot_color: tuple[int, int, int] = (70, 70, 70),
+) -> "np.ndarray":
+    frame = render_board_image(
+        board, orientation=orientation, board_px=board_px,
+        roi_size=(board_px + 80, board_px + 80), board_origin=origin,
+        light=light, dark=dark,
+    )
+    cell = board_px / 8.0
+    ox, oy = origin
+    for r, c in dots:
+        cx = int(round(ox + (c + 0.5) * cell))
+        cy = int(round(oy + (r + 0.5) * cell))
+        cv2.circle(frame, (cx, cy), int(round(cell * dot_radius)), dot_color, -1, cv2.LINE_AA)
+    for r, c in rings:
+        cx = int(round(ox + (c + 0.5) * cell))
+        cy = int(round(oy + (r + 0.5) * cell))
+        cv2.circle(
+            frame, (cx, cy), int(round(cell * ring_radius)), ring_color,
+            max(2, int(round(cell * ring_thick))), cv2.LINE_AA,
+        )
+    return frame
+
+
+def _visual_cells(board: chess.Board, orientation: str = "white", wanted=None):
+    grid = placement_to_grid(board.board_fen(), orientation)
+    cells = []
+    for r in range(8):
+        for c in range(8):
+            label = grid[r][c]
+            if wanted is None:
+                if label == ".":
+                    cells.append((r, c))
+            elif label in wanted:
+                cells.append((r, c))
+    return cells
+
+
+@pytest.mark.parametrize(
+    "light,dark,board_px",
+    [
+        ("#F0EADF", "#6E8C8C", 560),
+        ("#EBECD0", "#779556", 400),
+        ("#F7F7F4", "#ECECE8", 560),  # near-white: outline-only white pieces
+    ],
+)
+def test_legal_move_dots_on_empty_squares_are_ignored(store, light, dark, board_px):
+    board = _midgame_board()
+    dots = tuple(_visual_cells(board)[:10])
+    assert len(dots) >= 6
+    frame = _frame_with_overlays(board, board_px=board_px, light=light, dark=dark, dots=dots)
+    result, _ = _run_analysis(frame, store)
+    assert result is not None and not result.error, result.error if result else "no result"
+    assert result.placement_fen == board.board_fen()
+    assert result.orientation == "white"
+    assert result.uncertain_cells == []
+    assert result.confidence >= 0.6
+
+
+@pytest.mark.parametrize(
+    "light,dark,orientation,board_px,ring_radius,ring_thick",
+    [
+        ("#F0EADF", "#6E8C8C", "white", 560, 0.40, 0.06),
+        ("#EBECD0", "#779556", "black", 400, 0.36, 0.04),
+        ("#F7F7F4", "#ECECE8", "white", 560, 0.44, 0.045),
+    ],
+)
+def test_capture_rings_around_pieces_do_not_confuse_recognition(
+    store, light, dark, orientation, board_px, ring_radius, ring_thick
+):
+    board = _midgame_board()
+    # Rings around capturable targets of every piece class (including wide
+    # kings/queens and narrow bishops) on both light and dark squares.
+    wanted = {"bK", "bQ", "bR", "bB", "bN", "bP", "wK", "wP"}
+    rings = tuple(_visual_cells(board, orientation, wanted))
+    assert len(rings) >= 8
+    frame = _frame_with_overlays(
+        board, orientation=orientation, board_px=board_px, light=light, dark=dark,
+        rings=rings, ring_radius=ring_radius, ring_thick=ring_thick,
+    )
+    result, _ = _run_analysis(frame, store)
+    assert result is not None and not result.error, result.error if result else "no result"
+    assert result.placement_fen == board.board_fen()
+    assert result.orientation == orientation
+    assert result.uncertain_cells == []
+    assert result.confidence >= 0.6
+
+
+def test_dots_and_capture_rings_together_are_ignored(store):
+    board = _midgame_board()
+    dots = tuple(_visual_cells(board)[:8])
+    rings = tuple(_visual_cells(board, "white", {"bQ", "bR", "bN", "bP"}))
+    frame = _frame_with_overlays(board, board_px=560, dots=dots, rings=rings)
+    result, _ = _run_analysis(frame, store)
+    assert result is not None and not result.error, result.error if result else "no result"
+    assert result.placement_fen == board.board_fen()
+    assert result.uncertain_cells == []
+    assert result.confidence >= 0.6
+
+
 def test_auto_orientation_detects_flipped_board(store):
     board = _midgame_board()
     frame = render_board_image(board, orientation="black", board_px=560, roi_size=(700, 760), board_origin=(70, 100), pad_frac=0.03)
@@ -142,6 +321,43 @@ def test_auto_orientation_detects_flipped_board(store):
     assert result is not None and not result.error
     assert result.orientation == "black"
     assert result.placement_fen == board.board_fen()
+
+
+def test_orientation_resolved_flag_for_sparse_endgame(store):
+    fen = "8/5k2/8/8/3K4/8/8/8"
+    board = chess.Board(None)
+    board.set_board_fen(fen)
+    frame = render_board_image(board, orientation="white", board_px=560, roi_size=(720, 720), board_origin=(80, 80))
+    unresolved, _ = _run_analysis(
+        frame, store, orientation_setting="auto", previous_orientation="white",
+        previous_orientation_resolved=False,
+    )
+    assert unresolved is not None and not unresolved.error
+    assert unresolved.placement_fen == fen
+    assert unresolved.orientation == "white"
+    assert unresolved.orientation_resolved is False
+
+    carried, _ = _run_analysis(
+        frame, store, orientation_setting="auto", previous_orientation="black",
+        previous_orientation_resolved=True,
+    )
+    assert carried is not None and not carried.error
+    assert carried.orientation == "black"
+    assert carried.orientation_resolved is True
+
+    # The same sparse position rendered flipped is resolved by continuity with
+    # the last stable board even though the grid itself carries no evidence.
+    frame_flipped = render_board_image(
+        board, orientation="black", board_px=560, roi_size=(720, 720), board_origin=(80, 80)
+    )
+    continued, _ = _run_analysis(
+        frame_flipped, store, orientation_setting="auto", previous_orientation="white",
+        previous_placement=fen, previous_orientation_resolved=True,
+    )
+    assert continued is not None and not continued.error
+    assert continued.orientation == "black"
+    assert continued.orientation_resolved is True
+    assert continued.placement_fen == fen
 
 
 def test_cached_rectangle_skips_detection(store):

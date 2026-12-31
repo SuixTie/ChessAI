@@ -76,6 +76,7 @@ class RegionSelector(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self.setMouseTracking(True)
         self.setCursor(QCursor(Qt.CursorShape.CrossCursor))
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -321,6 +322,7 @@ class RegionSelector(QWidget):
             return
         self._finished = True
         norm = self._selection_norm()
+        self.hide()
         self.selected.emit(self.monitor.index, norm)
         self.close()
 
@@ -408,10 +410,7 @@ class RegionSelector(QWidget):
             path.addRect(sel)
             painter.fillPath(path, dim)
             accent = qc(t.accent)
-            # subtle inner glow line
-            painter.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 80), 5.0))
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRect(sel.adjusted(-2, -2, 2, 2))
             pen = QPen(accent, 2.0)
             painter.setPen(pen)
             painter.drawRect(sel)
@@ -434,7 +433,7 @@ class RegionSelector(QWidget):
             chip = self._size_chip_rect()
             painter.setPen(QPen(QColor(255, 255, 255, 60), 1.0))
             painter.setBrush(qc(p.popup_bg, 235))
-            painter.drawRoundedRect(chip, 10, 10)
+            painter.drawRoundedRect(chip, 4, 4)
             painter.setPen(QColor("#FFFFFF") if t.is_dark else qc(p.text))
             painter.drawText(chip, Qt.AlignmentFlag.AlignCenter, text)
         else:
@@ -450,7 +449,7 @@ class RegionSelector(QWidget):
             subtitle = fm2.elidedText(PILL_SUBTITLE, Qt.TextElideMode.ElideRight, int(inner_w))
             painter.setPen(QPen(qc(p.card_border, 150), 1.0))
             painter.setBrush(qc(p.popup_bg, 238))
-            painter.drawRoundedRect(pill, 22, 22)
+            painter.drawRoundedRect(pill, 5, 5)
             pm = icon_pixmap("scan", t.accent, 30)
             painter.drawPixmap(int(pill.left() + 24), int(pill.center().y() - 15), pm)
             painter.setFont(f1)

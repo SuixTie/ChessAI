@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QRectF, QPoint, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
@@ -65,9 +65,9 @@ from vision.screen_capture import CaptureError, get_monitor
 
 log = logging.getLogger(__name__)
 
-MIN_WIDTH = 1180
+MIN_WIDTH = 1040
 MIN_HEIGHT = 700
-DEFAULT_WIDTH = 1440
+DEFAULT_WIDTH = 1260
 DEFAULT_HEIGHT = 920
 
 AUTO_MODE_NOTICE = (
@@ -91,6 +91,10 @@ class MainWindow(FramelessWindow):
             titlebar_height=64,
         )
         self.controller = controller
+        self.controller.live_overlap = self._covers_live_region
+        self._live_area = None
+        self._capture_pending = False
+        self.surface_opacity = controller.settings.appearance.surface_opacity
         self.state = controller.state
         self.setWindowTitle(f"{APP_NAME} — Vision Chess Assistant")
         try:
@@ -160,7 +164,7 @@ class MainWindow(FramelessWindow):
         head = QHBoxLayout()
         head.setContentsMargins(0, 0, 0, 0)
         head.setSpacing(9)
-        board_title = QLabel("Live Board")
+        board_title = QLabel("Position")
         board_title.setProperty("role", "heading")
         head.addWidget(board_title)
         self.turn_indicator = TurnIndicator()
@@ -230,8 +234,8 @@ class MainWindow(FramelessWindow):
         bl.addLayout(foot)
 
         # Bottom control dock
-        self.dock = GlassCard(radius=22, padding=12, spacing=5)
-        left.addWidget(self.dock)
+        self.dock = GlassCard(radius=6, padding=10, spacing=5)
+        self.root_layout.insertWidget(1, self.dock)
         dl = self.dock.body
 
         controls = QHBoxLayout()
@@ -243,7 +247,7 @@ class MainWindow(FramelessWindow):
         self.scan_btn.setIcon(QIcon(icon_pixmap("scan", tokens().palette.text, 17)))
         self.scan_btn.setIconSize(QSize(17, 17))
         self.scan_btn.setMinimumHeight(44)
-        self.scan_btn.setToolTip("Select the board region or capture a fresh snapshot")
+        self.scan_btn.setToolTip("Select the 8×8 board manually for one snapshot")
         self.scan_btn.clicked.connect(self._on_scan_clicked)
         controls.addWidget(self.scan_btn)
 
@@ -253,7 +257,7 @@ class MainWindow(FramelessWindow):
         self.start_btn.setIcon(QIcon(icon_pixmap("play", tokens().accent_fg, 16)))
         self.start_btn.setIconSize(QSize(16, 16))
         self.start_btn.setMinimumHeight(44)
-        self.start_btn.setMinimumWidth(128)
+        self.start_btn.setMinimumWidth(105)
         self.start_btn.setToolTip("Start or pause live board tracking (F6)")
         self.start_btn.clicked.connect(self._on_start_clicked)
         controls.addWidget(self.start_btn)
@@ -266,15 +270,16 @@ class MainWindow(FramelessWindow):
             "Analysis — suggest only · Assist — confirm each move · Automatic — play automatically (local/offline only)"
         )
         self.mode_seg.changed.connect(self._on_mode_changed)
+        controls.addStretch(1)
         controls.addWidget(self.mode_seg, 0, Qt.AlignmentFlag.AlignVCenter)
         controls.addStretch(1)
 
-        self.stop_btn = QPushButton("STOP")
+        self.stop_btn = QPushButton("Stop  F8")
         self.stop_btn.setProperty("variant", "stop")
         self.stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.stop_btn.setIcon(QIcon(icon_pixmap("stop", "#FFFFFF", 18)))
         self.stop_btn.setIconSize(QSize(18, 18))
-        self.stop_btn.setMinimumWidth(122)
+        self.stop_btn.setMinimumWidth(112)
         self.stop_btn.setMinimumHeight(46)
         self.stop_btn.setToolTip("Emergency stop — halts automatic execution immediately (F8)")
         self.stop_btn.clicked.connect(self._on_stop_clicked)
@@ -292,14 +297,15 @@ class MainWindow(FramelessWindow):
         self.resources_label = QLabel("")
         self.resources_label.setProperty("role", "tertiary")
         status_row.addWidget(self.resources_label)
-        dl.addLayout(status_row)
+        status_row.setContentsMargins(24, 6, 24, 12)
+        self.root_layout.addLayout(status_row)
 
         # ----------------------------------------------------------- right column
         self.right_scroll = QScrollArea()
         self.right_scroll.setWidgetResizable(True)
         self.right_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.right_scroll.setFixedWidth(394)
+        self.right_scroll.setFixedWidth(388)
         self.right_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
         right_container = make_transparent(QWidget())
         right_container.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
@@ -310,10 +316,27 @@ class MainWindow(FramelessWindow):
         self.analysis_card.playRequested.connect(self._on_play_requested)
         rl.addWidget(self.analysis_card)
         self.history_card = HistoryCard()
-        self.history_card.setMinimumHeight(250)
+        self.history_card.setMinimumHeight(194)
         rl.addWidget(self.history_card, 1)
         self.right_scroll.setWidget(right_container)
         body_lay.addWidget(self.right_scroll)
+        self.focus_btn = QPushButton("Board only")
+        self.focus_btn.setProperty("variant", "secondary")
+        self.focus_btn.setCheckable(True)
+        self.focus_btn.setToolTip("Toggle analysis and move list (F9)")
+        self.focus_btn.toggled.connect(self._focus_board)
+        controls.insertWidget(2, self.focus_btn)
+        self.calibrate_btn = QPushButton("Calibrate")
+        self.calibrate_btn.setProperty("variant", "secondary")
+        self.calibrate_btn.clicked.connect(lambda: self._calibrate_from_banner())
+        controls.insertWidget(1, self.calibrate_btn)
+        for button in (self.focus_btn, self.calibrate_btn, self.scan_btn, self.start_btn, self.stop_btn):
+            button.setFixedHeight(40)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+        foot.addWidget(self.copy_fen_btn)
+        self.copy_fen_btn.setAccessibleName("Copy FEN")
+        self.load_fen_btn.setAccessibleName("Load FEN")
+        self.open_pgn_btn.setAccessibleName("Open PGN")
 
         # Timer that clears a transient dock status message.
         self._toast_timer = QTimer(self)
@@ -321,7 +344,15 @@ class MainWindow(FramelessWindow):
         self._toast_timer.timeout.connect(self._expire_toast)
 
     # ------------------------------------------------------------- shortcut setup
+    def _focus_board(self, enabled: bool) -> None:
+        self.right_scroll.setVisible(not enabled)
+        self.focus_btn.setText("Show panel" if enabled else "Board only")
+
     def _setup_shortcuts(self) -> None:
+        for key, action in (("F9", self.focus_btn.click), ("Ctrl+O", self._open_pgn_dialog),
+                            ("Ctrl+L", self._load_fen_dialog), ("Ctrl+Shift+C", self._copy_fen),
+                            ("Ctrl+Return", self._analyze_now)):
+            QShortcut(QKeySequence(key), self).activated.connect(action)
         self._sc_stop = QShortcut(QKeySequence("F8"), self)
         self._sc_stop.setContext(Qt.ShortcutContext.ApplicationShortcut)
         self._sc_stop.activated.connect(self._on_stop_clicked)
@@ -665,35 +696,93 @@ class MainWindow(FramelessWindow):
 
     # ================================================================== capture
     def _on_scan_clicked(self) -> None:
-        region = self.controller.settings.capture.region_norm
-        if not region:
-            self.start_region_selection(on_done=self._after_scan_region_selected, hide_main=True)
-            return
-        result = self.controller.scan_board()
-        if result == "no_region":
-            self.start_region_selection(on_done=self._after_scan_region_selected, hide_main=True)
+        self.start_region_selection(on_done=self._after_scan_region_selected, hide_main=True)
 
-    def _after_scan_region_selected(self, accepted: bool, monitor_index: int, region_norm: list | None) -> None:
+    def _after_scan_region_selected(self, accepted, monitor_index, region_norm):
         if accepted:
-            self.controller.scan_board()
+            self._hidden_capture(self.controller.manual_snapshot)
+
+    def _hidden_capture(self, grab, ready=None):
+        if self._capture_pending:
+            return
+        self._capture_pending = True
+        if self.controller.runtime.running or self.controller.runtime.scan_once:
+            self.controller.pause_scanning("Manual capture")
+        windows = [self]
+        if self._settings_window is not None and self._settings_window.isVisible():
+            windows.append(self._settings_window)
+        for win in reversed(windows):
+            win.hide()
+
+        def take():
+            self._capture_pending = False
+            if self.controller.runtime.shutting_down:
+                return
+            error = None
+            try:
+                result = grab()
+            except Exception as exc:
+                error = str(exc) or "Screen capture failed"
+            finally:
+                for win in windows:
+                    win.show()
+                windows[-1].raise_()
+                windows[-1].activateWindow()
+            if error:
+                self.state.set_capture_status("error", error)
+                self.state.emit_toast(error, "error")
+            elif ready:
+                ready(result)
+
+        # Allow the selector and the desktop compositor to finish repainting.
+        QTimer.singleShot(300, take)
+
+    def _covers_live_region(self):
+        if self._live_area is None:
+            return False
+        return any(w.isVisible() and not w.isMinimized() and
+                   self._live_area.intersects(QRectF(w.frameGeometry()))
+                   for w in QApplication.topLevelWidgets() if not isinstance(w, QMenu))
 
     def _on_start_clicked(self) -> None:
+        if self._capture_pending or self._overlay is not None or self._overlay_launch_timer is not None:
+            return
         if self.controller.runtime.running:
             self.controller.pause_scanning("Paused")
             return
         if not self.controller.settings.capture.region_norm:
             self.start_region_selection(on_done=self._after_start_region_selected, hide_main=True)
             return
+        self._start_selected()
+
+    def _start_selected(self):
+        cfg = self.controller.settings.capture
+        if not cfg.auto_update:
+            self._hidden_capture(self.controller.manual_snapshot)
+            return
+        try:
+            m = get_monitor(cfg.monitor)
+        except CaptureError as exc:
+            self.state.emit_toast(str(exc), "error")
+            return
+        x, y, w, h = cfg.region_norm
+        self._live_area = QRectF(m.logical_left + x*m.logical_width, m.logical_top + y*m.logical_height,
+                                 w*m.logical_width, h*m.logical_height)
+        if self._covers_live_region():
+            self.state.emit_toast("Move ChessAI off the board, then press Start. For one shot use Scan Board.", "warning")
+            return
         self.controller.start_scanning()
 
-    def _after_start_region_selected(self, accepted: bool, monitor_index: int, region_norm: list | None) -> None:
+    def _after_start_region_selected(self, accepted, monitor_index, region_norm):
         if accepted:
-            self.controller.start_scanning()
+            QTimer.singleShot(300, self._start_selected)
 
     def start_region_selection(self, on_done=None, hide_main: bool = True) -> None:
         """Show the translucent region selector on the currently configured monitor."""
-        if self._overlay is not None:
+        if self._overlay is not None or self._overlay_launch_timer is not None or self._capture_pending:
             return
+        if self.controller.runtime.running or self.controller.runtime.scan_once:
+            self.controller.pause_scanning("Selecting board")
         try:
             monitor = get_monitor(self.controller.settings.capture.monitor)
         except CaptureError as exc:
@@ -721,7 +810,7 @@ class MainWindow(FramelessWindow):
         self._overlay_launch_timer.timeout.connect(launch)
         self._overlay_launch_timer.start(max(1, delay))
 
-    def _finish_region_overlay(self) -> None:
+    def _finish_region_overlay(self, restore=True) -> None:
         selector = self._overlay
         self._overlay = None
         self._overlay_launch_timer = None
@@ -730,13 +819,14 @@ class MainWindow(FramelessWindow):
                 selector.deleteLater()
             except Exception:
                 pass
-        if not self.isVisible() and self._region_hide_main:
+        if restore and not self.isVisible() and self._region_hide_main:
             self.show()
             self.raise_()
             self.activateWindow()
 
     def _on_region_selected(self, monitor_index: int, region_norm: list) -> None:
-        self._finish_region_overlay()
+        snapshot = self._region_callback in (self._after_scan_region_selected, self._after_region_then_calibrate)
+        self._finish_region_overlay(restore=not snapshot)
         self.controller.set_region(monitor_index, region_norm)
         callback = self._region_callback
         self._region_callback = None
@@ -843,6 +933,8 @@ class MainWindow(FramelessWindow):
         self._refresh_status()
 
     def _on_settings_changed(self, settings: AppSettings) -> None:
+        self.surface_opacity = settings.appearance.surface_opacity
+        self.update()
         self.header.set_theme_icon(settings.appearance.theme)
         self.mode_seg.blockSignals(True)
         self.mode_seg.set_value(settings.move_behavior.mode)
@@ -884,7 +976,7 @@ class MainWindow(FramelessWindow):
         self._settings_window = None
 
     def _maybe_prompt_engine_missing(self) -> None:
-        if self._engine_prompted or self.controller.runtime.shutting_down:
+        if not self.isVisible() or self._engine_prompted or self.controller.runtime.shutting_down:
             return
         if self.state.engine_status.state != "missing":
             return
@@ -964,14 +1056,17 @@ class MainWindow(FramelessWindow):
 
     def _after_region_then_calibrate(self, accepted: bool, monitor_index: int, region_norm: list | None) -> None:
         if accepted:
-            QTimer.singleShot(260, self._open_calibration_dialog)
+            self.controller.failed_frame = None
+            self._open_calibration_dialog()
 
     def _open_calibration_dialog(self) -> None:
-        try:
-            ctx = self.controller.capture_for_calibration()
-        except Exception as exc:
-            MessageDialog.show_message(self, "Calibration unavailable", str(exc), "warning", [("ok", "OK", "primary")])
-            return
+        ctx = self.controller.failed_frame
+        if ctx is not None and self.state.board.status == "invalid":
+            self._show_calibration(ctx)
+        else:
+            self._hidden_capture(self.controller.capture_for_calibration, self._show_calibration)
+
+    def _show_calibration(self, ctx):
         dlg = CalibrationDialog(self, self.controller, ctx)
         dlg.exec()
 

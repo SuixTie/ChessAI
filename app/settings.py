@@ -23,7 +23,7 @@ log = logging.getLogger(__name__)
 MAX_CPU_THREADS = max(1, min(64, os.cpu_count() or 1))
 
 VALID_MODES = ("analysis", "assist", "automatic")
-VALID_AUTO_SIDES = ("turn", "white", "black")
+VALID_AUTO_SIDES = ("auto", "turn", "white", "black")
 VALID_ORIENTATIONS = ("auto", "white", "black")
 VALID_THEMES = ("dark", "light")
 VALID_ACCENTS = ("blue", "violet", "mint", "amber")
@@ -148,7 +148,8 @@ class RecognitionSettings:
 @dataclass
 class AppearanceSettings:
     theme: str = "dark"
-    accent: str = "blue"
+    accent: str = "mint"
+    surface_opacity: int = 88
     animations: bool = True
     show_coordinates: bool = True
     show_best_move_arrow: bool = True
@@ -243,7 +244,7 @@ def sanitize_settings(s: AppSettings) -> AppSettings:
     g.start_minimized = _to_bool(g.start_minimized, False)
     g.minimize_to_tray = _to_bool(g.minimize_to_tray, True)
     g.close_to_tray = _to_bool(g.close_to_tray, False)
-    g.auto_scan_on_start = _to_bool(g.auto_scan_on_start, False)
+    g.auto_scan_on_start = False  # Ignore legacy startup capture requests.
 
     e = s.engine
     e.path = str(e.path or "").strip()
@@ -308,6 +309,7 @@ def sanitize_settings(s: AppSettings) -> AppSettings:
     r.fallback_heuristic = _to_bool(r.fallback_heuristic, True)
 
     a = s.appearance
+    a.surface_opacity = int(_clamp(_to_int(a.surface_opacity, 88), 60, 100))
     a.theme = a.theme if a.theme in VALID_THEMES else "dark"
     a.accent = a.accent if a.accent in VALID_ACCENTS else "blue"
     a.animations = _to_bool(a.animations, True)

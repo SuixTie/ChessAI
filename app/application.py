@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import sys
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
@@ -78,17 +78,7 @@ class ChessAIApplication(QApplication):
                 self.window.showMinimized()
             elif s.appearance.animations:
                 fade_in(self.window, duration=260)
-        if s.general.auto_scan_on_start and s.capture.region_norm:
-            QTimer.singleShot(700, self._auto_start_scan)
         return self.exec()
-
-    def _auto_start_scan(self) -> None:
-        if self.controller.runtime.shutting_down:
-            return
-        if not self.controller.settings.capture.region_norm:
-            return
-        if not self.controller.start_scanning():
-            self.controller.state.set_capture_status("inactive", "Select the board region with Scan Board")
 
     def _on_about_to_quit(self) -> None:
         if self._shutdown_done:

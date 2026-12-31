@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QFont, QGuiApplication, QIcon
+from PySide6.QtGui import QShortcut, QKeySequence, QDesktopServices, QFont, QGuiApplication, QIcon
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFileDialog,
@@ -159,6 +159,17 @@ class SettingsWindow(FramelessWindow):
         eyebrow = QLabel("PREFERENCES")
         eyebrow.setProperty("role", "eyebrow")
         self.sidebar.body.addWidget(eyebrow)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Find a setting  Ctrl+F")
+        self.search.setClearButtonEnabled(True)
+        self.search.setAccessibleName("Find a setting")
+        self.search.textChanged.connect(self._filter_pages)
+        self.sidebar.body.addWidget(self.search)
+        self.no_matches = QLabel("No matching settings")
+        self.no_matches.setProperty("role", "secondary")
+        self.no_matches.hide()
+        self.sidebar.body.addWidget(self.no_matches)
+        QShortcut(QKeySequence("Ctrl+F"), self).activated.connect(self.search.setFocus)
         self.sidebar.body.addSpacing(4)
         self._nav_group = QButtonGroup(self)
         self._nav_group.setExclusive(True)
@@ -242,6 +253,23 @@ class SettingsWindow(FramelessWindow):
         self.restore_btn.setIcon(QIcon(icon_pixmap("refresh", tokens().palette.text_secondary, 15)))
         self.apply_btn.setIcon(QIcon(icon_pixmap("check", tokens().accent_fg, 15)))
 
+    def _filter_pages(self, text: str) -> None:
+        query = text.strip().casefold()
+        matches = []
+        for i, (button, _, _) in enumerate(self._nav_buttons):
+            content = self.stack.widget(i).widget()
+            labels = content.findChildren(QLabel)
+            hit = next((label for label in labels if query in label.text().casefold()), None)
+            visible = not query or query in button.text().casefold() or hit is not None
+            button.setVisible(visible)
+            if visible:
+                matches.append(i)
+                if query and hit is not None:
+                    self.stack.widget(i).ensureWidgetVisible(hit, 8, 30)
+        self.no_matches.setVisible(not matches)
+        if matches and self._current_page not in matches:
+            self._set_page(matches[0])
+
     def _refresh_nav_icons(self) -> None:
         t = tokens()
         for i, (btn, icon_name, _key) in enumerate(self._nav_buttons):
@@ -254,6 +282,7 @@ class SettingsWindow(FramelessWindow):
         self.restore_btn.setIcon(QIcon(icon_pixmap("refresh", t.palette.text_secondary, 15)))
 
     def show_page(self, key: str = "general") -> None:
+        self.search.clear()
         if key in self._page_keys:
             self._set_page(self._page_keys.index(key))
         self.show()
@@ -431,6 +460,7 @@ class SettingsWindow(FramelessWindow):
             w = self.stack.widget(0)
             self.stack.removeWidget(w)
             w.deleteLater()
+        self.search.clear()
         self._page_keys = []
         builders = {
             "general": self._build_general,
@@ -489,7 +519,6 @@ class SettingsWindow(FramelessWindow):
         self._row(sec, "Start minimized", "Launch ChessAI minimized to the Windows taskbar.", self._toggle(g.start_minimized, lambda v: setattr(g, "start_minimized", v)), first=True)
         self._row(sec, "Minimize to system tray", "Minimizing hides the window into the notification area so tracking can continue.", self._toggle(g.minimize_to_tray, lambda v: setattr(g, "minimize_to_tray", v)))
         self._row(sec, "Close to system tray", "The window close button hides ChessAI instead of quitting. Use the tray menu to exit.", self._toggle(g.close_to_tray, lambda v: setattr(g, "close_to_tray", v)))
-        self._row(sec, "Auto scan on start", "Begin a live scan immediately at startup if a board region has already been selected.", self._toggle(g.auto_scan_on_start, lambda v: setattr(g, "auto_scan_on_start", v)))
 
         _, sec2 = self._section(lay, "Data & storage", "All preferences, calibration samples, logs and the downloaded engine are stored per Windows user.")
         path_box = QVBoxLayout()
@@ -762,12 +791,12 @@ class SettingsWindow(FramelessWindow):
     def _build_move_behavior(self, lay: QVBoxLayout) -> None:
         mb = self._draft.move_behavior
         _, sec0 = self._section(lay, "Mode", "Analysis never touches the mouse. Assist suggests moves and executes only after you confirm. Automatic plays on its own for allowed local/offline scenarios.")
-        self._row(sec0, "Operation mode", "You can also switch modes from the bottom dock on the main screen.", self._combo(
+        self._row(sec0, "Operation mode", "You can also switch modes from the top toolbar on the main screen.", self._combo(
             [("Analysis — suggest only", "analysis"), ("Assist — confirm each move", "assist"), ("Automatic — play automatically", "automatic")],
             mb.mode, lambda v: setattr(mb, "mode", v)
         ), first=True)
-        self._row(sec0, "Auto-play side", "In Automatic Mode, restrict execution to White, Black, or let ChessAI play whichever side is to move.", self._combo(
-            [("Side to move (both)", "turn"), ("White only", "white"), ("Black only", "black")],
+        self._row(sec0, "Auto-play side", "Auto plays only the colour at the bottom. If the board orientation is unclear, moves are paused.", self._combo(
+            [("Auto (bottom side)", "auto"), ("Side to move (both)", "turn"), ("White only", "white"), ("Black only", "black")],
             mb.auto_side, lambda v: setattr(mb, "auto_side", v)
         ))
         notice = QLabel(
@@ -953,15 +982,12 @@ class SettingsWindow(FramelessWindow):
             self._calibration_summary.setText("Bundled templates active · no custom calibration yet")
 
     def _open_calibration(self) -> None:
-        try:
-            ctx = self.controller.capture_for_calibration()
-        except Exception as exc:
-            MessageDialog.show_message(
-                self, "Calibration unavailable", str(exc), "warning",
-                [("ok", "OK", "primary")],
-                extra_note="Select a board region on the Screen Capture page first, and make sure the board is visible on screen.",
-            )
-            return
+        if self._main_window is not None:
+            self._main_window._hidden_capture(self.controller.capture_for_calibration, self._show_calibration)
+        else:
+            self._set_footer("Open calibration from the main window.")
+
+    def _show_calibration(self, ctx):
         dlg = CalibrationDialog(self, self.controller, ctx)
         dlg.exec()
         # Calibration persists orientation immediately; keep the draft in sync.
@@ -977,8 +1003,9 @@ class SettingsWindow(FramelessWindow):
     # ---- Appearance --------------------------------------------------------
     def _build_appearance(self, lay: QVBoxLayout) -> None:
         a = self._draft.appearance
-        _, sec = self._section(lay, "Theme & colour", "Liquid Glass materials adapt to dark and light environments. The accent colour drives highlights, arrows, buttons and indicators.")
-        self._row(sec, "Theme", "Dark is optimised for low-light sessions; Light uses frosted white glass on a soft daylight background.", self._combo([("Dark", "dark"), ("Light", "light")], a.theme, lambda v: setattr(a, "theme", v)), first=True)
+        _, sec = self._section(lay, "Theme & colour", "Choose a theme and adjust the window background.")
+        self._row(sec, "Theme", "Switch between charcoal and chalk.", self._combo([("Dark", "dark"), ("Light", "light")], a.theme, lambda v: setattr(a, "theme", v)), first=True)
+        self._row(sec, "Background opacity", "Only the main window background changes. Set 100% for full contrast.", self._stepper(60, 100, 1, 0, "%", a.surface_opacity, lambda v: setattr(a, "surface_opacity", int(v))))
         accent_row = QHBoxLayout()
         accent_row.setSpacing(10)
         self._accent_picker = AccentPicker(a.accent)

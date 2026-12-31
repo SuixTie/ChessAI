@@ -1,9 +1,4 @@
-"""Liquid-glass theme tokens, theme manager and application stylesheet.
-
-The visual language follows Apple's macOS / visionOS glass materials: layered
-translucent surfaces, soft ambient colour blobs, hairline highlights, rounded
-geometry and restrained accent colours.  Everything is themeable at runtime.
-"""
+"""Neutral surfaces, typography and accents."""
 from __future__ import annotations
 
 import itertools
@@ -58,9 +53,9 @@ class Palette:
 
 
 DARK_BASE = dict(
-    bg0="#070B14", bg1="#0F1729", bg2="#0A101D",
+    bg0="#111617", bg1="#0F1729", bg2="#0A101D",
     blob1=(64, 120, 255, 90), blob2=(124, 82, 255, 70), blob3=(30, 190, 170, 45),
-    text="#F5F7FC", text_secondary="#A9B3C7", text_tertiary="#7C88A0", muted="#5D6982",
+    text="#F5F7FC", text_secondary="#C3CDCB", text_tertiary="#A0ADAA", muted="#5D6982",
     card_top="rgba(255, 255, 255, 30)", card_bottom="rgba(255, 255, 255, 13)",
     card_border="rgba(255, 255, 255, 34)", card_highlight="rgba(255, 255, 255, 60)",
     card_shadow=(0, 0, 0, 110),
@@ -79,9 +74,9 @@ DARK_BASE = dict(
 )
 
 LIGHT_BASE = dict(
-    bg0="#E8EEF8", bg1="#F6F1EC", bg2="#E9F0F7",
+    bg0="#F6F7F2", bg1="#F6F1EC", bg2="#E9F0F7",
     blob1=(80, 145, 255, 78), blob2=(180, 130, 255, 62), blob3=(70, 210, 190, 52),
-    text="#111827", text_secondary="#4F5D73", text_tertiary="#76839A", muted="#9AA5B8",
+    text="#111827", text_secondary="#4F5D73", text_tertiary="#596762", muted="#9AA5B8",
     card_top="rgba(255, 255, 255, 200)", card_bottom="rgba(255, 255, 255, 132)",
     card_border="rgba(255, 255, 255, 235)", card_highlight="rgba(255, 255, 255, 255)",
     card_shadow=(32, 48, 84, 42),
@@ -102,12 +97,12 @@ LIGHT_BASE = dict(
 ACCENTS = {
     "blue": {"dark": "#5B9BFF", "light": "#2F7DF6", "hover_dark": "#76ACFF", "hover_light": "#4A91FF", "soft_dark": "rgba(91, 155, 255, 46)", "soft_light": "rgba(47, 125, 246, 34)", "fg": "#FFFFFF"},
     "violet": {"dark": "#A98BFF", "light": "#7B5CF5", "hover_dark": "#BBA2FF", "hover_light": "#9278FF", "soft_dark": "rgba(169, 139, 255, 46)", "soft_light": "rgba(123, 92, 245, 32)", "fg": "#FFFFFF"},
-    "mint": {"dark": "#4BE0BC", "light": "#0FAE8A", "hover_dark": "#6CE8C9", "hover_light": "#23C29D", "soft_dark": "rgba(75, 224, 188, 40)", "soft_light": "rgba(15, 174, 138, 28)", "fg": "#05221C"},
+    "mint": {"dark": "#8EE6C1", "light": "#38BF96", "hover_dark": "#A5F4D4", "hover_light": "#23C29D", "soft_dark": "rgba(75, 224, 188, 40)", "soft_light": "rgba(15, 174, 138, 28)", "fg": "#05221C"},
     "amber": {"dark": "#FFC15A", "light": "#DE8A00", "hover_dark": "#FFD07D", "hover_light": "#F09D17", "soft_dark": "rgba(255, 193, 90, 38)", "soft_light": "rgba(222, 138, 0, 28)", "fg": "#2A1B00"},
 }
 
 BOARD_PALETTES = {
-    "sage": {"light": "#F1ECE1", "light_alt": "#E8E1D3", "dark": "#6F8D8A", "dark_alt": "#63817E", "coord_on_light": "#6E7C7A", "coord_on_dark": "#F0EADD"},
+    "sage": {"light": "#E7ECE1", "light_alt": "#E8E1D3", "dark": "#719389", "dark_alt": "#63817E", "coord_on_light": "#6E7C7A", "coord_on_dark": "#F0EADD"},
     "slate": {"light": "#E8ECF3", "light_alt": "#DCE3EE", "dark": "#5C6F8C", "dark_alt": "#516480", "coord_on_light": "#55637A", "coord_on_dark": "#F2F5FA"},
     "walnut": {"light": "#F0D9B5", "light_alt": "#E5C9A0", "dark": "#B58863", "dark_alt": "#A47651", "coord_on_light": "#7B5738", "coord_on_dark": "#F6E7D2"},
 }
@@ -284,7 +279,7 @@ QLabel[role="eyebrow"] {
 QLabel[role="badge"] {
     background-color: $inset_bg;
     border: 1px solid $inset_border;
-    border-radius: 9px;
+    border-radius: 5px;
     padding: 3px 9px;
     color: $text_secondary;
     font-size: 11px;
@@ -293,7 +288,7 @@ QLabel[role="badge"] {
 QLabel[role="chip"] {
     background-color: $inset_bg;
     border: 1px solid $inset_border;
-    border-radius: 10px;
+    border-radius: 5px;
     padding: 4px 10px;
     color: $text_secondary;
     font-size: 12px;
@@ -339,7 +334,7 @@ QPushButton {
     background-color: transparent;
     color: $text;
     border: 1px solid transparent;
-    border-radius: 12px;
+    border-radius: 5px;
     padding: 9px 15px;
     font-family: "$body_font";
     font-size: 13px;
@@ -419,24 +414,24 @@ QPushButton[variant="danger-soft"]:hover {
     color: #FFFFFF;
 }
 QPushButton[variant="stop"] {
-    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #FF655D, stop:1 #E0352D);
+    background-color: #BD3946;
     color: #FFFFFF;
     border: 1px solid rgba(255, 255, 255, 0.38);
     font-family: "$display_font";
-    font-weight: 800;
+    font-weight: 600;
     font-size: 14px;
     padding: 10px 22px;
-    border-radius: 15px;
+    border-radius: 5px;
 }
 QPushButton[variant="stop"]:hover {
-    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #FF7A73, stop:1 #EA463E);
+    background-color: #A52B38;
 }
 QPushButton[variant="stop"]:pressed {
     background-color: #D42E27;
 }
 QPushButton[variant="window"], QPushButton[variant="window-close"] {
     background-color: transparent;
-    border-radius: 9px;
+    border-radius: 5px;
     padding: 0px;
     min-height: 0px;
 }
@@ -448,7 +443,7 @@ QPushButton[variant="window-close"]:hover {
 }
 QPushButton[variant="nav"] {
     background-color: transparent;
-    border-radius: 11px;
+    border-radius: 5px;
     padding: 10px 12px;
     text-align: left;
     font-weight: 600;
@@ -466,7 +461,7 @@ QPushButton[variant="nav"]:checked {
 QPushButton[variant="preset"] {
     background-color: $glass_button_bg;
     border: 1px solid $glass_button_border;
-    border-radius: 14px;
+    border-radius: 5px;
     padding: 11px 12px;
     text-align: left;
     font-weight: 600;
@@ -483,7 +478,7 @@ QPushButton[stepper="true"] {
     padding: 0px;
     min-height: 0px;
     border: none;
-    border-radius: 8px;
+    border-radius: 5px;
     background-color: transparent;
 }
 QPushButton[stepper="true"]:hover {
@@ -492,7 +487,7 @@ QPushButton[stepper="true"]:hover {
 QPushButton[variant="chip"] {
     background-color: $inset_bg;
     border: 1px solid $inset_border;
-    border-radius: 10px;
+    border-radius: 5px;
     padding: 6px 12px;
     font-size: 12px;
     color: $text_secondary;
@@ -505,7 +500,7 @@ QPushButton[variant="chip"]:hover {
 QToolButton[variant="palette"] {
     background-color: $glass_button_bg;
     border: 1px solid $glass_button_border;
-    border-radius: 11px;
+    border-radius: 5px;
     padding: 2px;
     color: $text_secondary;
     font-size: 9px;
@@ -524,7 +519,7 @@ QToolButton[variant="palette"]:checked {
 QLineEdit, QPlainTextEdit, QTextEdit {
     background-color: $input_bg;
     border: 1px solid $input_border;
-    border-radius: 10px;
+    border-radius: 5px;
     padding: 8px 11px;
     color: $text;
     font-size: 13px;
@@ -551,7 +546,7 @@ QLineEdit[role="path"] {
 QComboBox {
     background-color: $input_bg;
     border: 1px solid $input_border;
-    border-radius: 10px;
+    border-radius: 5px;
     padding: 8px 34px 8px 11px;
     color: $text;
     min-height: 20px;
@@ -575,7 +570,7 @@ QComboBox::down-arrow {
 QComboBox QAbstractItemView {
     background-color: $popup_bg;
     border: 1px solid $card_border;
-    border-radius: 10px;
+    border-radius: 5px;
     padding: 5px;
     color: $text;
     outline: none;
@@ -638,7 +633,7 @@ QToolTip {
     color: $text;
     border: 1px solid $card_border;
     padding: 6px 9px;
-    border-radius: 8px;
+    border-radius: 5px;
     font-size: 12px;
 }
 
@@ -663,7 +658,7 @@ QCheckBox::indicator:checked {
 QMenu {
     background-color: $popup_bg;
     border: 1px solid $card_border;
-    border-radius: 12px;
+    border-radius: 5px;
     padding: 6px;
     color: $text;
 }
@@ -702,7 +697,7 @@ QFrame[role="divider"] {
 QFrame[role="inset"] {
     background-color: $inset_bg;
     border: 1px solid $inset_border;
-    border-radius: 14px;
+    border-radius: 5px;
 }
 QFrame[role="inset"][selected="true"] {
     background-color: $accent_soft;
@@ -711,23 +706,25 @@ QFrame[role="inset"][selected="true"] {
 QFrame[role="banner-warning"] {
     background-color: $warning_soft;
     border: 1px solid $warning_border;
-    border-radius: 12px;
+    border-radius: 5px;
 }
 QFrame[role="banner-danger"] {
     background-color: $danger_soft;
     border: 1px solid $danger_soft_border;
-    border-radius: 12px;
+    border-radius: 5px;
 }
 QFrame[role="banner-info"] {
     background-color: $accent_soft;
     border: 1px solid $accent_soft_border;
-    border-radius: 12px;
+    border-radius: 5px;
 }
 QFrame[role="overlayBar"] {
     background-color: $popup_bg;
     border: 1px solid $card_border;
-    border-radius: 18px;
+    border-radius: 5px;
 }
+QPushButton:focus, QComboBox:focus, QLineEdit:focus { border: 1px solid $accent; }
+QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }
 """
     )
     values = {k: v for k, v in p.__dict__.items() if isinstance(v, str)}

@@ -1,4 +1,4 @@
-"""Frameless Liquid Glass modal dialogs."""
+"""Frameless minimal modal dialogs."""
 from __future__ import annotations
 
 from typing import Callable

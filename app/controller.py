@@ -42,9 +42,9 @@ from vision.board_analyzer import (
     CalibrationContext,
     RecognitionFrameResult,
 )
-from vision.board_calibration import CalibrationStore
+from vision.board_calibration import MAX_USER_SAMPLES_PER_CLASS, CalibrationStore
 from vision.capture_worker import CaptureWorker, CaptureWorkerConfig
-from vision.fen_generator import grid_to_placement
+from vision.fen_generator import detect_bottom, grid_to_placement
 from vision.piece_recognition import RecognitionUnavailable
 from vision.screen_capture import CaptureError, ScreenCapture, get_monitor
 
@@ -74,6 +74,7 @@ class Runtime:
     running: bool = False
     scan_once: bool = False
     previous_orientation: str = "white"
+    orientation_known: bool = False
     live_result: RecognitionFrameResult | None = None
     last_processed_result: RecognitionFrameResult | None = None
     planned_move: PlannedMove | None = None
@@ -118,9 +119,12 @@ class AppController(QObject):
         self.store = CalibrationStore()
         self.safety = SafetyController()
         self.runtime = Runtime()
+        self.live_overlap = None
+        self.failed_frame = None
         self._rng = random.Random()
 
         self.runtime.previous_orientation = self._initial_orientation()
+        self.runtime.orientation_known = self.settings.recognition.orientation in ("white", "black")
         self.state.set_mode(self.settings.move_behavior.mode)
 
         # Engine analysis service ------------------------------------------------
@@ -319,7 +323,14 @@ class AppController(QObject):
         elif move_changed and not self._in_flight():
             self.state.set_automation("idle", "Settings updated")
 
-        if capture_changed or recognition_changed:
+        if recognition_changed and not self._auto_bottom() and new.recognition.orientation in ("white", "black"):
+            self.runtime.previous_orientation = new.recognition.orientation
+            self.runtime.orientation_known = True
+        side_changed = old.move_behavior.auto_side != new.move_behavior.auto_side
+        if side_changed or mode_changed or geometry_changed or recognition_changed:
+            self.runtime.live_result = None
+        if capture_changed or recognition_changed or side_changed or mode_changed:
+            self.failed_frame = None
             self.runtime.last_processed_result = None
             self.runtime.invalid_since = None
             self.runtime.invalid_reported = False
@@ -369,6 +380,10 @@ class AppController(QObject):
         self.apply_settings(new)
 
     # ------------------------------------------------------------ capture config
+    def _auto_bottom(self) -> bool:
+        mb = self.settings.move_behavior
+        return mb.mode == "automatic" and mb.auto_side == "auto"
+
     def _build_capture_config(self) -> CaptureWorkerConfig:
         s = self.settings
         active = bool(
@@ -381,7 +396,7 @@ class AppController(QObject):
             monitor_index=s.capture.monitor,
             region_norm=s.capture.region_norm,
             fps=s.capture.fps,
-            orientation_setting=s.recognition.orientation,
+            orientation_setting="auto" if self._auto_bottom() else s.recognition.orientation,
             detection_sensitivity=s.recognition.detection_sensitivity,
             auto_detect_board=s.capture.auto_detect_board,
             use_templates=s.recognition.use_templates,
@@ -390,6 +405,7 @@ class AppController(QObject):
             min_confidence=s.recognition.min_confidence,
             save_debug_frames=s.advanced.save_debug_frames,
             previous_orientation=self.runtime.previous_orientation,
+            previous_orientation_resolved=self.runtime.orientation_known,
         )
 
     def _push_capture_config(self) -> None:
@@ -418,6 +434,22 @@ class AppController(QObject):
         self.state.regionSelectionFinished.emit(False)
 
     # ------------------------------------------------------------ scan / running
+    def manual_snapshot(self) -> None:
+        """Called with all application windows hidden. Never arm live tracking."""
+        self.failed_frame = None
+        ctx = self.capture_for_calibration()
+        res = ctx.as_snapshot()
+        self.runtime.last_processed_result = None
+        self.runtime.invalid_since = None
+        self.runtime.invalid_reported = False
+        self.runtime.scan_once = True
+        try:
+            self._process_valid_recognition(res)
+            if self.state.board.status == "invalid":
+                self.failed_frame = ctx
+        finally:
+            self.runtime.scan_once = False
+
     def scan_board(self) -> str:
         """One-shot snapshot, or force re-scan while live.
 
@@ -450,6 +482,8 @@ class AppController(QObject):
             self.scan_board()
             self.state.emit_toast("Auto-update is off — captured a single snapshot", "info")
             return True
+        self.failed_frame = None
+        self.runtime.live_result = None
         self.runtime.running = True
         self.runtime.scan_once = False
         self.runtime.last_processed_result = None
@@ -555,20 +589,27 @@ class AppController(QObject):
         active = self.runtime.running or self.runtime.scan_once
         if not active:
             return
+        if self.runtime.running and self.live_overlap and self.live_overlap():
+            self.pause_scanning("ChessAI covers the board. Move it aside and press Start.")
+            return
         if res.error:
             self._handle_invalid_recognition(res, [res.error])
             return
-        if not res.stable:
-            self.state.set_capture_status("scanning", "Stabilising board view…")
-            return
 
-        # Verification of a just-executed move happens before normal processing.
+        # Verification of a just-executed move happens before the stability
+        # gate.  An exact match with the expected position is conclusive even
+        # if a transient overlay or animation frame prevents the next frame
+        # from matching, so a single frame is enough to avoid a false timeout.
         if self.runtime.verification is not None:
             if res.placement_fen == self.runtime.verification.expected_placement:
                 self._complete_verification(self.runtime.verification.plan_id)
             elif self.runtime.automation_worker is None:
                 # Still waiting for the board to update; do not restart work.
                 pass
+
+        if not res.stable:
+            self.state.set_capture_status("scanning", "Stabilising board view…")
+            return
 
         last = self.runtime.last_processed_result
         if (
@@ -605,6 +646,9 @@ class AppController(QObject):
             origin="recognized",
             orientation=res.orientation,
         )
+        if update.kind == "invalid" and sum(bool(code and code not in (".", "empty")) for row in res.visual_grid for code in row) > 32:
+            self._handle_invalid_recognition(res, ["More than 32 pieces detected. Select only the 8×8 board or correct the labels in Calibrate."])
+            return
         if update.kind == "invalid":
             self._handle_invalid_recognition(res, update.errors or [update.message or "Invalid position"])
             return
@@ -612,6 +656,8 @@ class AppController(QObject):
         self.runtime.invalid_since = None
         self.runtime.invalid_reported = False
         self.runtime.previous_orientation = res.orientation
+        if res.orientation_resolved:
+            self.runtime.orientation_known = True
         self.runtime.last_processed_result = res
 
         if update.changed:
@@ -698,7 +744,7 @@ class AppController(QObject):
         self.runtime.last_processed_result = None
         detail = "; ".join(e for e in errors if e) or "Invalid or uncertain board configuration"
         elapsed = now - self.runtime.invalid_since
-        persistent = elapsed >= INVALID_GRACE_SECONDS
+        persistent = self.runtime.scan_once or elapsed >= INVALID_GRACE_SECONDS
 
         # Stop any planned move immediately; an in-flight click is left to its
         # verification timeout or STOP.
@@ -899,6 +945,29 @@ class AppController(QObject):
             origin=origin,
         )
 
+    def _side_block_reason(self, live: RecognitionFrameResult) -> str:
+        side = self.settings.move_behavior.auto_side
+        if side == "turn":
+            return ""
+        if side == "auto":
+            if (not live.stable or live.error or live.uncertain_squares or
+                    live.orientation != self.state.board.orientation):
+                return "Auto: waiting for a stable board orientation"
+            if not live.orientation_resolved:
+                return "Auto: bottom colour unclear. Choose White only or Black only."
+            grid_has_pieces = any(
+                cell not in (".", "", None) for row in live.visual_grid for cell in row
+            )
+            if not grid_has_pieces:
+                return "Auto: waiting for a stable board orientation"
+            detected = detect_bottom(live.visual_grid)
+            if detected is not None and detected != live.orientation:
+                return "Auto: bottom colour unclear. Choose White only or Black only."
+            side = live.orientation
+        if side != self.chess.turn_name:
+            return f"Waiting for {side} to move"
+        return ""
+
     def _schedule_after_analysis(self, snapshot: AnalysisSnapshot) -> None:
         if self.runtime.shutting_down:
             return
@@ -957,9 +1026,10 @@ class AppController(QObject):
             self.runtime.planned_move = None
             self.state.set_automation("idle", "Waiting for a verified board position on screen")
             return
-        if mb.auto_side in ("white", "black") and self.chess.turn_name != mb.auto_side:
+        blocked = self._side_block_reason(live)
+        if blocked:
             self.runtime.planned_move = None
-            self.state.set_automation("idle", f"Waiting — configured to play {mb.auto_side} only")
+            self.state.set_automation("idle", blocked)
             return
         if self.runtime.auto_skipped_fen == self.chess.fen:
             self.runtime.planned_move = None
@@ -1065,6 +1135,10 @@ class AppController(QObject):
         live = self.runtime.live_result
         if live is None or live.placement_fen != cm.placement_fen:
             return False, "Board on screen does not match the analysed position"
+        if mode == "automatic":
+            blocked = self._side_block_reason(live)
+            if blocked:
+                return False, blocked
         if self._in_flight():
             return False, "Another move is already being executed"
         return True, ""
@@ -1241,6 +1315,7 @@ class AppController(QObject):
         return self.runtime.previous_orientation if self.runtime.previous_orientation in ("white", "black") else "white"
 
     def _set_manual_snapshot(self, message: str, status: str = "idle", source: str = "manual") -> None:
+        self.failed_frame = None
         cm = self.chess
         self.runtime.last_processed_result = None
         self.runtime.live_result = None
@@ -1391,8 +1466,10 @@ class AppController(QObject):
             raise RuntimeError(f"Could not capture the board: {exc}") from exc
         analyzer = BoardAnalyzer(self.store)
         opts = AnalyzeOptions(
-            orientation_setting=s.recognition.orientation,
+            orientation_setting="auto" if self._auto_bottom() else s.recognition.orientation,
             previous_orientation=self._manual_orientation(),
+            previous_orientation_resolved=self.runtime.orientation_known,
+            previous_placement=self.chess.placement_fen if self.runtime.orientation_known else "",
             detection_sensitivity=s.recognition.detection_sensitivity,
             auto_detect_board=s.capture.auto_detect_board,
             use_templates=s.recognition.use_templates,
@@ -1442,7 +1519,12 @@ class AppController(QObject):
         learned = 0
         if learn and squares_rgb is not None:
             allowed = None if learn_cells is None else {(int(r), int(c)) for r, c in learn_cells}
-            samples: dict[str, list[object]] = {}
+            # Collect every labelled square per class, split by square colour.
+            # Pieces look different on light and dark squares (outline contrast,
+            # anti-aliasing, bevels), so the stored samples alternate between
+            # both colours instead of taking the first few squares in scan order
+            # (which put all four pawn samples on the same rank).
+            by_class: dict[str, tuple[list[object], list[object]]] = {}
             for r in range(8):
                 for c in range(8):
                     if allowed is not None and (r, c) not in allowed:
@@ -1450,21 +1532,36 @@ class AppController(QObject):
                     label = labels[r][c]
                     if label in (".", "", None):
                         continue
-                    lst = samples.setdefault(label, [])
-                    if len(lst) < 4:
-                        try:
-                            arr = squares_rgb[r][c]
-                            if arr is not None:
-                                lst.append(arr)
-                        except Exception:
-                            pass
+                    try:
+                        arr = squares_rgb[r][c]
+                    except Exception:
+                        arr = None
+                    if arr is None:
+                        continue
+                    light, dark = by_class.setdefault(label, ([], []))
+                    (light if (r + c) % 2 == 0 else dark).append(arr)
+            samples: dict[str, list[object]] = {}
+            for label, (light, dark) in by_class.items():
+                picked: list[object] = []
+                for i in range(max(len(light), len(dark))):
+                    if i < len(light):
+                        picked.append(light[i])
+                    if i < len(dark):
+                        picked.append(dark[i])
+                samples[label] = picked[:MAX_USER_SAMPLES_PER_CLASS]
             if samples:
                 if replace_all:
-                    learned = self.store.replace_all(samples)  # type: ignore[arg-type]
+                    # Replace the classes shown on the board; keep learned
+                    # templates for pieces absent from this position (e.g. a
+                    # mid-game FEN without queens) instead of silently falling
+                    # back to the bundled set for them.
+                    learned = self.store.add_samples(samples, replace=True)  # type: ignore[arg-type]
                 else:
                     learned = self.store.add_samples(samples, replace=False)  # type: ignore[arg-type]
         self.chess.load_placement(validation.placement_fen, turn=board.turn, origin="manual")
+        self.failed_frame = None
         self.runtime.previous_orientation = orientation
+        self.runtime.orientation_known = True
         self.runtime.last_processed_result = None
         self.runtime.live_result = None
         self.runtime.invalid_since = None
@@ -1498,7 +1595,7 @@ class AppController(QObject):
         self.state.set_history([])
         self.state.set_capture_status("paused", "Calibration applied — press Scan Board or Start")
         self.state.set_automation("idle", "Calibration applied")
-        self.capture_worker.reset_stability()
+        self.capture_worker.seed_orientation(orientation, resolved=True)
         self._maybe_request_analysis("calibration", force=True)
         self.state.emit_toast(
             f"Calibration applied — {learned} template sample(s) learned" if learn and learned else "Position confirmed",
